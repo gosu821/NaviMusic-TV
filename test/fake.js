@@ -99,8 +99,9 @@ http.createServer((req, res) => {
         if (p.endsWith('/next')) return json(b.continuation ? { continuationContents: { playlistPanelContinuation: { contents: some(20, panel, 300) } } }
             : { contents: { singleColumnMusicWatchNextResultsRenderer: { tabbedRenderer: { watchNextTabbedResultsRenderer: { tabs: [{ tabRenderer: { content: { musicQueueRenderer: { content: { playlistPanelRenderer: { contents: some(25, panel, 200), continuations: [{ nextRadioContinuationData: { continuation: 'r2' } }] } } } } } }] } } } } });
         if (p.endsWith('/get_search_suggestions')) return json({ contents: [{ searchSuggestionsSectionRenderer: { contents: ['sơn tùng', 'sơn tùng m-tp'].map((t) => ({ searchSuggestionRenderer: { suggestion: T(t) } })) } }] });
-        if (p.endsWith('/search')) return json({ contents: { tabbedSearchResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: some(12, row) } }] } } } }] } } });
+        if (p.endsWith('/v1/search')) return json({ contents: { tabbedSearchResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: some(12, row) } }] } } } }] } } });
         if (p.endsWith('/player')) {
+            if (process.env.BUSY && Math.random() < 0.3) return res.socket.destroy();
             if (b.videoId === 'song3') return json({ playabilityStatus: { status: 'UNPLAYABLE', reason: 'Video unavailable' } });
             return json({ playabilityStatus: { status: 'OK' }, streamingData: { hlsManifestUrl: at + '/master', adaptiveFormats: [{ itag: 140, url: at + '/file?expire=' + (Math.floor(Date.now() / 1000) + 20000), mimeType: 'audio/mp4; codecs="mp4a.40.2"', contentLength: String(file.length), approxDurationMs: '180000', loudnessDb: 6 }] } });
         }

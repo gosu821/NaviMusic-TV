@@ -94,7 +94,45 @@ function note(what) {
 }
 window.onerror = function (m, src, line) { note(m + ' @' + line); };
 
-function api(op, params) {
+// The TV may have stopped the background service while the app was away: start it again,
+// and give it the sign-in back.
+let reviving = null;
+function ping(path) {
+    return new Promise(function (ok, no) {
+        const x = new XMLHttpRequest();
+        x.open('GET', BASE + path);
+        x.timeout = 12000;
+        x.onload = ok;
+        x.onerror = x.ontimeout = function () { no(new Error('Dịch vụ nền trên TV không trả lời')); };
+        x.send();
+    });
+}
+function relaunch() {
+    if (window.NM.relaunch) return window.NM.relaunch();
+    if (!TV) return;
+    const pkg = tizen.application.getCurrentApplication().appInfo.packageId;
+    tizen.application.launchAppControl(new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service'), pkg + '.Service',
+        function () {}, function (e) { note('dịch vụ nền: ' + e.message); });
+}
+function revive() {
+    if (reviving) return reviving;
+    note('bật lại dịch vụ nền');
+    try { relaunch(); } catch (e) { note('dịch vụ nền: ' + e.message); }
+    let left = 12;
+    const wait = function () {
+        // app.css is given out once it has settled which version it runs.
+        return ping('/app.css').catch(function (e) {
+            if (--left <= 0) throw e;
+            return new Promise(function (ok) { setTimeout(ok, 800); }).then(wait);
+        });
+    };
+    reviving = wait().then(restore);
+    const over = function () { reviving = null; };
+    reviving.then(over, over);
+    return reviving;
+}
+
+function api(op, params, again) {
     if (me && !(params && params.k)) { params = Object.assign({}, params); params.k = me.key; }
     const q = Object.keys(params || {}).filter(function (k) { return params[k] !== undefined && params[k] !== null; })
         .map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
@@ -106,12 +144,15 @@ function api(op, params) {
             let v = null;
             try { v = JSON.parse(x.responseText); } catch (e) { /* below */ }
             if (x.status === 200 && v) ok(v);
-            else no(new Error(v && v.error || 'HTTP ' + x.status));
+            else { const e = new Error(v && v.error || 'HTTP ' + x.status); e.net = !!(v && v.net); no(e); }
         };
-        x.onerror = function () { no(new Error('Dịch vụ nền trên TV không trả lời')); };
-        x.ontimeout = function () { no(new Error('YouTube Music trả lời quá lâu')); };
+        x.onerror = function () { const e = new Error('Dịch vụ nền trên TV không trả lời'); e.net = e.gone = true; no(e); };
+        x.ontimeout = function () { const e = new Error('YouTube Music trả lời quá lâu'); e.net = true; no(e); };
         x.send();
-    }).catch(function (e) { note(op + ': ' + e.message); throw e; });
+    }).catch(function (e) {
+        if (!e.gone || again) { note(op + ': ' + e.message); throw e; }
+        return revive().then(function () { return api(op, params, true); });
+    });
 }
 
 // The Google account (service/core.js holds the session while the app runs; it's kept here,
@@ -323,6 +364,7 @@ function playRadio(list, title) {
 function playAt(i) {
     if (!player.queue[i]) return;
     player.index = i;
+    player.hiccups = 0;
     player.want = true;
     const s = player.now();
     remember(s);
@@ -390,12 +432,22 @@ function load(s, at, mode, tried) {
         else if (mode === 'hls' && !info.hls) mode = window.MediaSource && tried.indexOf('mse') < 0 ? 'mse' : 'file';
         player.mode = mode;
         setVolume(volume, true);
-        const failed = function (why) {
-            if (ticket !== player.ticket) return;
+        const failed = function (why, net) {
+            if (ticket !== player.ticket || ended) return;
+            ended = true;
             clearTimeout(watchdog);
+            clearInterval(stuck);
             note(s.title + ' (' + mode + '): ' + why);
+            const spot = audio.currentTime || at;
+            whenOnline(ticket, function (waited) {
+                if (waited || net && ++player.hiccups < 4) return load(s, spot, mode, tried);
+                another(why, spot);
+            });
+        };
+        let ended = false;
+        const another = function (why, spot) {
             const again = MODES.filter(function (m) { return m !== mode && tried.indexOf(m) < 0 && (m !== 'hls' || info.hls) && (m !== 'mse' || window.MediaSource); });
-            if (again.length) return load(s, audio.currentTime || at, again[0], tried.concat(mode));
+            if (again.length) return load(s, spot, again[0], tried.concat(mode));
             cannotPlay(s, why);
         };
         // The TV takes the first piece of the file for all of it.
@@ -405,7 +457,7 @@ function load(s, at, mode, tried) {
             failed('dừng ở ' + time(audio.currentTime) + ' của ' + time(info.dur));
             return true;
         };
-        audio.onerror = function () { failed('lỗi ' + (audio.error ? audio.error.code + ' ' + (audio.error.message || '') : '?')); };
+        audio.onerror = function () { failed('lỗi ' + (audio.error ? audio.error.code + ' ' + (audio.error.message || '') : '?'), audio.error && audio.error.code === 2); };
         audio.onplaying = function () {
             clearTimeout(watchdog);
             player.loading = false;
@@ -437,7 +489,31 @@ function load(s, at, mode, tried) {
             if (at > 1) audio.addEventListener('loadedmetadata', function go() { audio.removeEventListener('loadedmetadata', go); audio.currentTime = at; });
         }
         if (player.want) start();
-    }).catch(function (e) { if (ticket === player.ticket) cannotPlay(s, e.message); });
+    }).catch(function (e) {
+        if (ticket !== player.ticket) return;
+        if (!e.net) return cannotPlay(s, e.message);
+        whenOnline(ticket, function (waited) {
+            if (waited || ++player.hiccups < 4) return load(s, at, mode, tried);
+            cannotPlay(s, e.message);
+        });
+    });
+}
+
+// A song isn't given up for the network: wait for it, then go on where it was.
+function whenOnline(ticket, go) {
+    let waited = false;
+    player.loading = true;
+    drawState();
+    (function look() {
+        if (ticket !== player.ticket) return;
+        const off = function () {
+            if (ticket !== player.ticket) return;
+            if (!waited) toast('Mất mạng, sẽ phát tiếp khi có lại');
+            waited = true;
+            setTimeout(look, 3000);
+        };
+        api('online').then(function (o) { if (!o.online) off(); else if (ticket === player.ticket) go(waited); }, off);
+    })();
 }
 
 function cannotPlay(s, why) {
@@ -469,8 +545,8 @@ function bytes(id, from, to) {
         x.setRequestHeader('Range', 'bytes=' + from + '-' + to);
         x.responseType = 'arraybuffer';
         x.timeout = 40000;
-        x.onload = function () { if (x.status === 206) ok(x.response); else no(new Error('HTTP ' + x.status)); };
-        x.onerror = x.ontimeout = function () { no(new Error('không tải được')); };
+        x.onload = function () { if (x.status === 206) ok(x.response); else { const e = new Error('HTTP ' + x.status); e.net = true; no(e); } };
+        x.onerror = x.ontimeout = function () { const e = new Error('không tải được'); e.net = true; no(e); };
         x.send();
     });
 }
@@ -539,7 +615,7 @@ function feed(s, info, at, ticket, failed) {
                     for (let k = i; k <= last; k++) done[k] = true;
                     busy = false;
                     step();
-                }).catch(function (e) { busy = false; if (alive()) failed('MSE: ' + e.message); });
+                }).catch(function (e) { busy = false; if (alive()) failed('MSE: ' + e.message, e.net); });
             };
             return put(head.slice(0, ix.head)).then(function () {
                 if (!alive()) return;
@@ -548,7 +624,7 @@ function feed(s, info, at, ticket, failed) {
                 const every = setInterval(function () { if (alive()) step(); else clearInterval(every); }, 1000);
                 audio.onseeking = step;
             });
-        }).catch(function (e) { if (alive()) failed('MSE: ' + e.message); });
+        }).catch(function (e) { if (alive()) failed('MSE: ' + e.message, e.net); });
     });
 }
 
@@ -563,7 +639,7 @@ audio.addEventListener('playing', function () { player.loading = false; drawStat
 
 function toggle() {
     if (!player.now()) return;
-    if (player.want && !audio.paused) { player.want = false; audio.pause(); }
+    if (player.want && (!audio.paused || player.loading)) { player.want = false; audio.pause(); }
     else {
         player.want = true;
         if (audio.src) start(); else load(player.now(), 0, way());
@@ -637,9 +713,11 @@ function dequeue(i) {
 function clearQueue() {
     player.queue = player.now() ? [player.now()] : [];
     player.index = player.queue.length - 1;
-    player.more = null;
+    player.more = player.radioOf = null;
+    player.coming = false;
     toast('Đã xóa hàng đợi');
     drawQueue();
+    if (player.now()) addMore(); // what follows is similar songs again
 }
 
 // The app's own volume, under the TV's.
@@ -1633,7 +1711,11 @@ function findLyrics(s) {
         box.appendChild(el('small', '', 'Nguồn lời bài hát: ' + l.source));
         ui.lyrics.classList.toggle('synced', song.synced);
         ui.lyrics.appendChild(box);
-    }).catch(function () { if (song.id === s.id) ui.quiet.textContent = 'Không có lời cho bài hát này'; });
+    }).catch(function (e) {
+        if (song.id !== s.id) return;
+        ui.quiet.textContent = e.net ? 'Chưa tải được lời' : 'Không có lời cho bài hát này';
+        if (e.net) setTimeout(function () { if (song.id === s.id && !song.lines.length) findLyrics(s); }, 10000);
+    });
 }
 function withBreaks(lines) { // three dots for long stretches without singing
     const out = [];
@@ -1922,7 +2004,11 @@ const backdrop = {
     }
 };
 
+let touched = 0; // when a key was last pressed
 function drawLyrics() {
+    // Left alone among the lines, or done there: back to following the song.
+    if (zoneOf(focused) === ui.lyrics) { song.away = true; if (Date.now() - touched > 12000 && player.want) focus(ui.controls.play, true); }
+    else if (song.away) { song.away = false; const n = song.nodes[Math.max(0, song.active)]; if (n && song.synced) glide(ui.lyrics, 'scrollTop', n.offsetTop + n.offsetHeight / 2 - ui.lyrics.clientHeight * 0.4, 500); }
     if (!ui.app.classList.contains('open') || ui.app.classList.contains('upnext') || !song.synced) return;
     // ytm-rs starts words 0.15 s and lines 0.115 s early.
     const t = audio.currentTime - kept.late / 10 + (song.worded ? 0.15 : 0.115);
@@ -1987,6 +2073,7 @@ document.addEventListener('keyup', function (e) {
 });
 document.addEventListener('keydown', function (e) {
     const k = e.keyCode;
+    touched = Date.now();
     if (document.activeElement === ui.query) {
         if (k === KEY.ENTER || k === KEY.IME_DONE) { e.preventDefault(); return runSearch(); }
         if (k === KEY.IME_CANCEL || k === KEY.BACK || k === KEY.ESC || k === KEY.UP || k === KEY.DOWN) {

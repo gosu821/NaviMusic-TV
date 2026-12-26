@@ -47,6 +47,9 @@ jobs:
       - name: Ask the real YouTube Music
         continue-on-error: true
         run: node --no-deprecation test/live.js
+      - name: Walk through the real YouTube Music
+        continue-on-error: true
+        run: python3 test/walk.py
       - run: python3 build.py
       - name: Release
         env:

@@ -51,6 +51,7 @@ function request(opts, done) {
         over = true;
         clearTimeout(timer);
         if (err && current) current.abort();
+        if (err) err.net = true; // not refused: never reached
         done(err, res);
     }
     timer = setTimeout(function () { finish(new Failure('Quá thời gian chờ ' + urls.parse(opts.url).hostname)); }, opts.timeout || 15000);
@@ -756,12 +757,16 @@ function pickAudio(formats) {
     });
 }
 
-function stream(id, fresh, done) {
+function stream(id, fresh, done, again) {
     var had = streams[id];
     if (had && !fresh && had.until > Date.now()) return done(null, had);
     ask(VISIONOS, id, function (err, s) {
         if (!err) return checked(s);
         ask(IOS_PRODUCER, id, function (err2, s2) { // Made for Kids songs
+            if (err2 && !again && /not a bot/i.test(err.message)) { // that visitor is worn out: another one
+                web = null;
+                return stream(id, fresh, done, true);
+            }
             if (err2) return done(err);
             checked(s2);
         });
@@ -1002,6 +1007,7 @@ var ops = {
         });
     },
     lyrics: lyrics,
+    online: function (q, done) { request({ url: hosts.music + '/generate_204', timeout: 6000 }, function (err) { done(null, { online: !err }); }); },
 
     // ---- the account
     pair: function (q, done) { if (!q.k || String(q.k).length < 24) return done(new Failure('Thiếu khóa', 400)); startPairing(String(q.k), done); },
@@ -1074,7 +1080,7 @@ function saved(token, done) {
 
 function fail(res, err) {
     if (res.headersSent) return res.destroy();
-    var body = new Buffer(JSON.stringify({ error: err.message || String(err) }), 'utf8');
+    var body = new Buffer(JSON.stringify({ error: err.message || String(err), net: !!err.net }), 'utf8');
     res.writeHead(err.status >= 400 ? err.status : 502, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Access-Control-Allow-Origin': '*' });
     res.end(body);
 }
