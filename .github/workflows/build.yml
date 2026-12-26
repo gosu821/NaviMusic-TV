@@ -1,0 +1,53 @@
+# Checks the app, packs it, and puts a new version in Releases, from where installed apps
+# update themselves (service/service.js reads releases/latest).
+name: NaviMusic TV
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+permissions:
+  contents: write
+concurrency:
+  group: build
+jobs:
+  tv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax the 2018 TVs know
+        run: |
+          npx --yes esbuild@0.25.0 js/app.js --target=chrome56 --outfile=/tmp/app.js
+          npx --yes acorn@8.14.0 --ecma5 --silent service/core.js
+          npx --yes acorn@8.14.0 --ecma5 --silent service/service.js
+      # Tizen 4's own Node.js: it must start there, and reach YouTube with that age's TLS.
+      - name: Service on Node.js 4.4.3
+        run: |
+          curl -fsSL https://nodejs.org/dist/v4.4.3/node-v4.4.3-linux-x64.tar.xz | tar xJ -C /tmp
+          NM_PORT=8942 NM_NO_UPDATE=1 /tmp/node-v4.4.3-linux-x64/bin/node service/service.js &
+          sleep 4
+          curl -fsS localhost:8942/ping; echo
+          curl -fsS localhost:8942/app.js | cmp - js/app.js
+          curl -fsS "localhost:8942/api/album?id=MPREb_2RMNn9eb6i1" | head -c 600; echo
+          kill %1
+      - name: Drive it with a remote's keys
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg >/dev/null
+          pip install -q playwright && playwright install --with-deps chromium >/dev/null
+          python3 test/ui.py /tmp/shots
+      # YouTube turns some of GitHub's addresses away, so this only informs.
+      - name: Ask the real YouTube Music
+        continue-on-error: true
+        run: node --no-deprecation test/live.js
+      - run: python3 build.py
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=v$(python3 -c "import json;print(json.load(open('version.json'))['version'])")
+          if gh release view "$V" >/dev/null 2>&1; then echo "$V da phat hanh"; exit 0; fi
+          gh release create "$V" --target "$GITHUB_SHA" --title "NaviMusic TV $V" --notes "Cài lần đầu: tải NaviMusicTV.wgt, làm theo README. App đã cài tự cập nhật khi mở lại." \
+            dist/NaviMusicTV.wgt dist/app.js dist/app.css dist/core.js dist/version.json
