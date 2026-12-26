@@ -300,6 +300,7 @@ function playList(songs, at, more, from) {
     player.queue = songs.slice();
     player.shuffled = null;
     player.radioOf = null;
+    player.coming = player.hungry = false;
     player.more = more || null;
     player.failures = 0;
     playAt(at || 0);
@@ -320,7 +321,7 @@ function playAt(i) {
     const s = player.now();
     remember(s);
     drawNow();
-    load(s, 0, kept('mode', 'file'));
+    load(s, 0, way());
     if (player.queue.length - i < 4) addMore();
 }
 
@@ -339,11 +340,19 @@ function addRadio() {
     if (!s || player.radioOf === s.id) return;
     player.radioOf = s.id;
     const queue = player.queue;
+    player.coming = true;
     api('radio', { id: s.id }).then(function (r) {
         if (player.queue !== queue) return; // something else plays now
+        player.coming = false;
         append(r.songs);
         player.more = { op: 'radio', more: r.more };
-    }).catch(function () { player.radioOf = null; });
+        fedUp();
+    }).catch(function () { if (player.queue === queue) { player.radioOf = null; player.coming = false; fedUp(); } });
+}
+function fedUp() { // the queue had run out before its radio came
+    if (!player.hungry) return;
+    player.hungry = false;
+    next(true);
 }
 function append(songs) {
     const had = {};
@@ -353,10 +362,12 @@ function append(songs) {
 }
 
 // Three ways to play a song's file, the next one when one doesn't work on this TV or
-// network: `file` (the TV's own player on the whole file), `mse` (fed piece by piece, as
-// YouTube's own page does) and `hls`.
-const MODES = ['file', 'mse', 'hls'];
+// network: `mse` (fed piece by piece, as YouTube's own page does), `hls`, and `file` (the
+// TV's own player on the whole file: Samsung's reads only its first piece, 10 seconds).
+const MODES = ['mse', 'hls', 'file'];
+function way() { return kept('way', window.MediaSource ? 'mse' : 'hls'); }
 let watchdog = 0;
+let stuck = 0;
 
 function load(s, at, mode, tried) {
     const ticket = ++player.ticket;
@@ -370,7 +381,7 @@ function load(s, at, mode, tried) {
         player.info = info;
         if (info.dur && !s.dur) s.dur = info.dur;
         if (info.cut && info.hls) mode = 'hls';
-        else if (mode === 'hls' && !info.hls) mode = 'file';
+        else if (mode === 'hls' && !info.hls) mode = window.MediaSource && tried.indexOf('mse') < 0 ? 'mse' : 'file';
         player.mode = mode;
         setVolume(volume, true);
         const failed = function (why) {
@@ -381,12 +392,20 @@ function load(s, at, mode, tried) {
             if (again.length) return load(s, audio.currentTime || at, again[0], tried.concat(mode));
             cannotPlay(s, why);
         };
+        // The TV takes the first piece of the file for all of it.
+        const short = function () { return mode !== 'mse' && isFinite(audio.duration) && audio.duration > 0 && info.dur > 15 && audio.duration < info.dur * 0.9 - 2; };
+        player.cutShort = function () {
+            if (ticket !== player.ticket || !info.dur || audio.currentTime > info.dur * 0.9 - 2 || info.dur <= 15) return false;
+            failed('dừng ở ' + time(audio.currentTime) + ' của ' + time(info.dur));
+            return true;
+        };
         audio.onerror = function () { failed('lỗi ' + (audio.error ? audio.error.code + ' ' + (audio.error.message || '') : '?')); };
         audio.onplaying = function () {
             clearTimeout(watchdog);
             player.loading = false;
             player.failures = 0;
-            if (!info.cut && kept('mode', 'file') !== mode) keep('mode', mode); // start with what works
+            if (short()) return failed('TV chỉ đọc được ' + time(audio.duration) + ' của ' + time(info.dur));
+            if (!info.cut && way() !== mode) keep('way', mode); // start with what works
             drawState();
         };
         // Pausing or a slow network isn't a failure; not having started at all is.
@@ -396,6 +415,16 @@ function load(s, at, mode, tried) {
             if (!player.want) { watchdog = setTimeout(check, 5000); return; }
             if (audio.readyState < 3) failed('không bắt đầu phát sau 15 giây');
         }, 15000);
+        // Stuck half-way: the same, from where it stopped.
+        clearInterval(stuck);
+        let last = -1;
+        let still = 0;
+        stuck = setInterval(function () {
+            if (ticket !== player.ticket) return clearInterval(stuck);
+            still = player.want && !audio.paused && audio.currentTime > 0 && audio.currentTime === last ? still + 1 : 0;
+            last = audio.currentTime;
+            if (still >= 6) { still = 0; failed('đứng ở ' + time(last)); }
+        }, 3000);
         if (mode === 'mse') feed(s, info, at, ticket, failed);
         else {
             audio.src = BASE + '/' + (mode === 'hls' ? 'hls' : 'audio') + '?id=' + encodeURIComponent(s.id);
@@ -518,6 +547,7 @@ function feed(s, info, at, ticket, failed) {
 }
 
 audio.addEventListener('ended', function () {
+    if (player.cutShort && player.cutShort()) return;
     if (player.repeat === 2) { audio.currentTime = 0; return start(); }
     next(true);
 });
@@ -530,7 +560,7 @@ function toggle() {
     if (player.want && !audio.paused) { player.want = false; audio.pause(); }
     else {
         player.want = true;
-        if (audio.src) start(); else load(player.now(), 0, kept('mode', 'file'));
+        if (audio.src) start(); else load(player.now(), 0, way());
     }
     drawState();
 }
@@ -539,6 +569,7 @@ function resume() { if (!player.want) toggle(); }
 function next(auto) {
     if (player.index + 1 < player.queue.length) return playAt(player.index + 1);
     if (player.repeat === 1) return playAt(0);
+    if (auto && player.coming) { player.hungry = true; player.loading = true; return drawState(); }
     if (auto) { player.want = false; drawState(); } else toast('Đang là bài cuối');
 }
 function prev() {
@@ -1171,13 +1202,13 @@ function toggleRow(title, desc, name, or, then) {
 }
 const HOW = { file: 'Trình phát của TV', mse: 'Từng đoạn (MSE)', hls: 'HLS' };
 function setPlayback(body) {
-    const how = el('em', '', HOW[kept('mode', 'file')]);
+    const how = el('em', '', HOW[way()]);
     section(body, '', [
         toggleRow('Tự động phát các bài hát tương tự', 'Khi hết hàng đợi, phát tiếp các bài giống bài cuối.', 'similar', true),
         toggleRow('Cân bằng âm lượng', 'Giảm các bài to để mọi bài nghe đều nhau.', 'level', true, function () { setVolume(volume, true); }),
         setRow('Cách phát', 'Tự đổi khi một cách không chạy trên TV này.', how, function () {
-            const m = MODES[(MODES.indexOf(kept('mode', 'file')) + 1) % MODES.length];
-            keep('mode', m);
+            const m = MODES[(MODES.indexOf(way()) + 1) % MODES.length];
+            keep('way', m);
             how.textContent = HOW[m];
         })
     ]);

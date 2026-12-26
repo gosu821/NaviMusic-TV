@@ -82,7 +82,7 @@ try:
         check("up ends in the search box", "search" in at(), at())
         key(D); key(D); key(OK)
         page.wait_for_function("NM.test.player.queue.length > 20 && NM.test.audio.currentTime > 1", timeout=20000)
-        check("plays with the TV's player", js("NM.test.player.mode") == "file", js("NM.test.player.mode"))
+        check("plays piece by piece", js("NM.test.player.mode") == "mse", js("NM.test.player.mode"))
         check("louder song turned down", abs(js("NM.test.audio.volume") - 0.501) < 0.01, js("NM.test.audio.volume"))
         check("the page stays, the bar is there", has("playing") and not has("open"))
         check("accent from the cover", js("document.documentElement.style.getPropertyValue('--accent')") != "255,48,72", js("document.documentElement.style.getPropertyValue('--accent')"))
@@ -149,8 +149,7 @@ try:
         check("left from it to the page", "track" in at() or "card" in at() or "chip" in at(), at())
         key(405)
 
-        # fed piece by piece, and seeking in it
-        js("localStorage['nm.mode'] = '\"mse\"'")
+        # seeking in what's fed piece by piece, and the end of a song
         key(10233)
         page.wait_for_function("NM.test.player.mode === 'mse' && NM.test.audio.currentTime > 0.5 && !NM.test.audio.paused", timeout=20000)
         js("NM.test.audio.currentTime = 120")
@@ -161,10 +160,18 @@ try:
         time.sleep(4)
         check("the next song follows", js("NM.test.player.index") == n + 1, f"{n} -> {js('NM.test.player.index')}")
         # HLS has nothing here: the next way is tried by itself, and remembered
-        js("localStorage['nm.mode'] = '\"hls\"'")
+        js("localStorage['nm.way'] = '\"hls\"'")
         key(10233)
-        page.wait_for_function("NM.test.player.mode === 'file' && NM.test.audio.currentTime > 0.5", timeout=30000)
-        check("another way to play is found", js("localStorage['nm.mode']") == '"file"', js("localStorage['nm.mode']"))
+        page.wait_for_function("NM.test.player.mode !== 'hls' && NM.test.audio.currentTime > 0.5", timeout=30000)
+        check("another way to play is found", js("localStorage['nm.way']") == '"mse"', js("localStorage['nm.way']"))
+        # A Samsung TV: the plain file ends after its first piece
+        js("""() => { localStorage['nm.way'] = '"file"'; const a = NM.test.audio;
+            Object.defineProperty(a, 'duration', { configurable: true, get: function () {
+                const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration').get.call(a);
+                return NM.test.player.mode === 'file' ? 10.03 : d; } }); }""")
+        key(10233)
+        page.wait_for_function("NM.test.player.mode === 'mse' && NM.test.audio.currentTime > 0.5", timeout=30000)
+        check("a file read only 10 s is played another way", js("NM.test.audio.duration") > 170 and js("localStorage['nm.way']") == '"mse"', js("NM.test.audio.duration"))
 
         # search
         js("NM.test.ui.search.act()")
