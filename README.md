@@ -57,7 +57,7 @@ Vào Cài đặt > Giới thiệu, chụp phần **Chẩn đoán**. TV chạy ch
 
 ## Bản mới nhất
 <!-- CHANGELOG:START -->
-- **v1.1.0** (2026-12-26): đăng nhập Google bằng điện thoại, thư viện và bài đã thích của tài khoản
+- **v1.1.1** (2026-12-26): mất mạng thì chờ và phát tiếp, lời luôn chạy theo bài, xóa hàng đợi vẫn có bài tiếp
 <!-- CHANGELOG:END -->
 
 ## Cho người sửa code
