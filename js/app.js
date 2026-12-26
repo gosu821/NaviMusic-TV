@@ -95,6 +95,7 @@ function note(what) {
 window.onerror = function (m, src, line) { note(m + ' @' + line); };
 
 function api(op, params) {
+    if (me && !(params && params.k)) { params = Object.assign({}, params); params.k = me.key; }
     const q = Object.keys(params || {}).filter(function (k) { return params[k] !== undefined && params[k] !== null; })
         .map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
     return new Promise(function (ok, no) {
@@ -112,6 +113,11 @@ function api(op, params) {
         x.send();
     }).catch(function (e) { note(op + ': ' + e.message); throw e; });
 }
+
+// The Google account (service/core.js holds the session while the app runs; it's kept here,
+// in the app's own storage on the TV). me: {key, name, photo, out}
+let me = null;
+function mine(name) { return me ? 'me.' + name : name; } // the account's lists, or this TV's
 
 let toastTimer = 0;
 function toast(t) {
@@ -651,15 +657,19 @@ function setVolume(v, quiet) {
 
 function slim(i) { return { kind: i.kind, id: i.id, title: i.title, sub: i.sub, art: i.art, artists: i.artists, album: i.album, dur: i.dur, plays: i.plays, explicit: i.explicit }; }
 function same(i) { return function (o) { return o.id !== i.id; }; }
-function liked(s) { return kept('liked', []).some(function (o) { return o.id === s.id; }); }
+function liked(s) { return kept(mine('liked'), []).some(function (o) { return o.id === s.id; }); }
 function like(s) {
     if (!s || s.kind !== 'song') return;
     const had = liked(s);
-    const rest = kept('liked', []).filter(same(s));
-    keep('liked', had ? rest : [slim(s)].concat(rest).slice(0, 1000));
+    const set = function (on) {
+        const rest = kept(mine('liked'), []).filter(same(s));
+        keep(mine('liked'), on ? [slim(s)].concat(rest).slice(0, 2000) : rest);
+        drawState();
+        drawMine();
+    };
+    set(!had);
     toast(had ? 'Đã xóa khỏi Nhạc đã thích' : 'Đã thêm vào Nhạc đã thích');
-    drawState();
-    drawMine();
+    if (me) api('like', { id: s.id, on: had ? 0 : 1 }).catch(function (e) { set(had); toast('Chưa lưu được lên tài khoản: ' + e.message); });
 }
 function disliked(s) { return kept('disliked', []).some(function (o) { return o.id === s.id; }); }
 function dislike(s) { // it no longer comes up in what's added by itself
@@ -669,18 +679,151 @@ function dislike(s) { // it no longer comes up in what's added by itself
     keep('disliked', had ? rest : [slim(s)].concat(rest).slice(0, 1000));
     toast(had ? 'Đã xóa lượt không thích' : 'Bài hát không thích');
     if (!had && liked(s)) like(s);
+    else if (me) api('like', { id: s.id, on: had ? 0 : -1 }).catch(function () { /* still disliked on this TV */ });
     drawState();
     if (!had && s === player.now()) next(true);
 }
-function isSaved(i) { return kept('saved', []).some(function (o) { return o.id === i.id; }); }
+function isSaved(i) { return kept(mine('saved'), []).some(function (o) { return o.id === i.id; }); }
 function save(i) {
     const had = isSaved(i);
-    const rest = kept('saved', []).filter(same(i));
-    keep('saved', had ? rest : [slim(i)].concat(rest).slice(0, 200));
+    const set = function (on) {
+        const rest = kept(mine('saved'), []).filter(same(i));
+        keep(mine('saved'), on ? [slim(i)].concat(rest).slice(0, 1000) : rest);
+        drawMine();
+    };
+    set(!had);
     toast(had ? 'Đã xóa khỏi thư viện' : 'Đã lưu vào thư viện');
-    drawMine();
+    if (me) api('save', { kind: i.kind, id: i.id, on: had ? 0 : 1 }).catch(function (e) { set(had); toast('Chưa lưu được lên tài khoản: ' + e.message); });
 }
 function remember(s) { keep('recent', [slim(s)].concat(kept('recent', []).filter(same(s))).slice(0, 60)); }
+
+// ---------------------------------------------------------------- the Google account
+
+function post(path, v) {
+    return new Promise(function (ok, no) {
+        const x = new XMLHttpRequest();
+        x.open('POST', BASE + path); // as plain text: nothing to ask leave for first
+        x.onload = function () { if (x.status === 200) ok(JSON.parse(x.responseText)); else no(new Error('HTTP ' + x.status)); };
+        x.onerror = function () { no(new Error('Dịch vụ nền trên TV không trả lời')); };
+        x.send(JSON.stringify(v));
+    });
+}
+function restore() { // at start: hand the kept sign-in to the service
+    const a = kept('account', null);
+    if (!a) return Promise.resolve();
+    return post('/account', a).then(function () { me = { key: a.key, name: a.name, photo: a.photo }; }).catch(function (e) { note('đăng nhập: ' + e.message); });
+}
+function keepAccount() { // its cookies change as they're used
+    if (!me) return;
+    api('account').then(function (a) {
+        if (!a.cookie) return;
+        keep('account', a);
+        if (a.out && !me.out) toast('Phiên đăng nhập Google đã hết hạn, hãy đăng nhập lại');
+        me.out = a.out;
+        drawAccount();
+    }).catch(function () { /* the next time */ });
+}
+function sync() { // the account's library, into the lists the pages show
+    if (!me) return Promise.resolve();
+    const who = me;
+    const lists = api('library').then(function (l) {
+        if (me !== who) return;
+        const old = kept('me.saved', []);
+        const part = function (kind, now) { return now || old.filter(function (i) { return i.kind === kind; }); };
+        keep('me.saved', part('playlist', l.playlists).concat(part('album', l.albums), part('artist', l.artists)).map(slim));
+        drawMine();
+    });
+    const songs = [];
+    const more = function (r) {
+        if (me !== who) return null;
+        r.songs.forEach(function (s) { songs.push(slim(s)); });
+        if (r.more && songs.length < 1000) return api('playlist', { id: 'LM', more: r.more }).then(more);
+        keep('me.liked', songs);
+        drawMine();
+        drawState();
+        return null;
+    };
+    const likes = api('playlist', { id: 'LM' }).then(more);
+    return Promise.all([lists, likes].map(function (p) { return p.catch(function (e) { note('thư viện: ' + e.message); }); }));
+}
+function changed() { // signed in or out: everything is someone else's
+    drawAccount();
+    drawMine();
+    drawState();
+    while (trail.length) drop(trail.pop());
+    spot = -1;
+    go('home', homePage);
+}
+function signedIn(a) {
+    me = { key: a.key, name: a.name, photo: a.photo };
+    keep('account', a);
+    if (ui.over) closeOver();
+    toast('Đã đăng nhập: ' + a.name);
+    changed();
+    sync().then(function () { if (here() && /^library/.test(here().key)) refresh(); });
+}
+function signOut() {
+    api('signout').catch(function () {});
+    me = null;
+    ['account', 'me.saved', 'me.liked'].forEach(function (n) { try { localStorage.removeItem('nm.' + n); } catch (e) { /* off */ } });
+    if (ui.over) closeOver();
+    toast('Đã đăng xuất trên TV này');
+    changed();
+}
+function drawAccount() {
+    clear(ui.account);
+    if (me) {
+        const face = cover(me.photo, 90);
+        ui.account.appendChild(face);
+        if (!me.photo) face.appendChild(icon('user'));
+    } else ui.account.appendChild(icon('user'));
+    ui.account.appendChild(document.createTextNode(me ? me.out ? 'Đăng nhập lại' : me.name : 'Đăng nhập'));
+}
+function accountBox() {
+    if (!me || me.out) return signIn();
+    const box = el('div', 'dialog', [el('h2', '', me.name), el('p', '', 'Trang chủ, thư viện, bài đã thích trên TV là của tài khoản này.'), el('div', 'row buttons', [
+        button('pill', 'Đồng bộ thư viện', function () { closeOver(); toast('Đang đồng bộ…'); sync().then(function () { toast('Đã đồng bộ thư viện'); if (here() && /^library/.test(here().key)) refresh(); }); }),
+        button('pill', 'Đăng xuất', signOut), button('pill', 'Đóng', closeOver)
+    ])]);
+    box.zone = true;
+    openOver('dark', box, box);
+}
+function signIn() {
+    let key = '';
+    window.crypto.getRandomValues(new Uint8Array(24)).forEach(function (b) { key += ('0' + b.toString(16)).slice(-2); });
+    const code = el('div', 'code', '········');
+    const at = el('p', '', '');
+    const say = el('p', 'say', 'Đang tạo mã…');
+    const box = el('div', 'dialog', [
+        el('h2', '', 'Đăng nhập Google bằng điện thoại'),
+        el('ol', '', [
+            el('li', '', 'Điện thoại dùng cùng Wi-Fi với TV, mở app NaviMusic YTM (bản 0.3.2 trở lên).'),
+            el('li', '', 'Vào Cài đặt, mục NaviMusic TV, nhập mã này:')
+        ]), code,
+        el('p', '', 'Đăng nhập trên trang của Google hiện ra. Mật khẩu không gửi sang TV.'), at, say,
+        el('div', 'row buttons', [button('pill', 'Đóng', closeOver), button('pill', 'Mã mới', signIn)])
+    ]);
+    box.zone = true;
+    openOver('dark', box, box);
+    const over = ui.over;
+    const ask = function (op) { return api(op, { k: key }); };
+    over.gone = function () { clearInterval(timer); ask('unpair').catch(function () {}); };
+    const timer = setInterval(function () {
+        ask('paired').then(function (p) {
+            if (ui.over !== over) return;
+            if (p.state === 'done') { clearInterval(timer); return signedIn(p.account); }
+            if (p.state === 'expired' && code.set) { say.textContent = 'Mã đã hết hạn, bấm Mã mới.'; code.textContent = '········'; return; }
+            say.textContent = p.note ? p.note : p.state === 'phone' ? 'Điện thoại đã kết nối, chờ bạn đăng nhập trên điện thoại…' : p.state === 'checking' ? 'Đang kiểm tra tài khoản…' : 'Đang chờ điện thoại…';
+        }).catch(function () { /* asked again in a moment */ });
+    }, 1500);
+    ask('pair').then(function (p) {
+        if (ui.over !== over) return;
+        code.set = true;
+        code.textContent = p.code.slice(0, 4) + ' ' + p.code.slice(4);
+        at.textContent = p.ips.length ? 'Địa chỉ TV: ' + p.ips.join(', ') : 'TV chưa có mạng';
+        say.textContent = 'Đang chờ điện thoại…';
+    }).catch(function (e) { say.textContent = e.message; });
+}
 
 // ---------------------------------------------------------------- pages
 
@@ -881,7 +1024,7 @@ function homePage(page) {
                 });
                 chips.appendChild(b);
             });
-            const recent = params ? [] : kept('recent', []);
+            const recent = params || me ? [] : kept('recent', []); // the account's Home has its own
             if (recent.length > 3) body.appendChild(cardShelf('Nghe lại', recent.slice(0, 20)));
             addShelves(body, h.shelves);
             token = h.more;
@@ -1066,8 +1209,8 @@ function libraryPage(page, tab) {
     }));
     chips.style.marginTop = '.5rem';
     page.appendChild(chips);
-    const songs = tab === 'liked' ? kept('liked', []) : tab === 'history' ? kept('recent', []) : null;
-    const cards = songs ? [] : kept('saved', []).filter(function (i) { return i.kind + 's' === tab; });
+    const songs = tab === 'liked' ? kept(mine('liked'), []) : tab === 'history' ? kept('recent', []) : null;
+    const cards = songs ? [] : kept(mine('saved'), []).filter(function (i) { return i.kind + 's' === tab; });
     if (songs && songs.length) {
         const box = el('section');
         box.style.marginTop = '1.2rem';
@@ -1085,12 +1228,12 @@ function libraryPage(page, tab) {
         grid.style.marginTop = '1.9rem';
         page.appendChild(grid);
     } else {
-        page.appendChild(el('div', 'empty', [el('b', '', 'Chưa có gì ở đây'), el('p', '', 'Giữ nút OK trên một bài, album hoặc danh sách để thích hoặc lưu vào thư viện trên TV này.')]));
+        page.appendChild(el('div', 'empty', [el('b', '', 'Chưa có gì ở đây'), el('p', '', me ? 'Giữ nút OK trên một bài, album hoặc danh sách để thích hoặc lưu vào thư viện.' : 'Đăng nhập để thấy thư viện của bạn, hoặc giữ nút OK trên một bài, album, danh sách để lưu trên TV này.')]));
     }
     return Promise.resolve();
 }
 function drawMine() { // the sidebar's playlists
-    const items = kept('saved', []).filter(function (i) { return i.kind !== 'artist'; });
+    const items = kept(mine('saved'), []).filter(function (i) { return i.kind !== 'artist'; });
     const had = focused && ui.mine.contains(focused);
     clear(ui.mine);
     const add = function (art, title, sub, key, act, item) {
@@ -1103,7 +1246,7 @@ function drawMine() { // the sidebar's playlists
     const heart = cover('', 0, [shape(HEART, 18, '0 0 24 24', true)]);
     heart.style.display = 'flex';
     heart.style.alignItems = heart.style.justifyContent = 'center';
-    const n = kept('liked', []).length;
+    const n = kept(mine('liked'), []).length;
     add(heart, 'Bài hát đã thích', n + ' bài hát', 'liked', function () { library('liked'); });
     items.slice(0, 30).forEach(function (i) { add(cover(i.art, 90), i.title, i.sub || KINDS[i.kind], i.kind + ':' + i.id, function () { open(i); }, i); });
     if (had) enter(ui.side);
@@ -1120,6 +1263,7 @@ function openOver(cls, inner, start) {
 }
 function closeOver() {
     if (!ui.over) return;
+    if (ui.over.gone) ui.over.gone();
     ui.app.removeChild(ui.over);
     ui.over = null;
     if (ui.under && document.contains(ui.under) && visible(ui.under)) focus(ui.under, true);
@@ -1162,7 +1306,7 @@ function menu(of) {
     box.style.top = clamp(y, rem(1), window.innerHeight - h - rem(1)) + 'px';
 }
 
-const SETTINGS = [['Nghe nhạc', [['play', 'Phát nhạc', setPlayback], ['sparkles', 'Nội dung', setContent]]], ['Giao diện', [['disc', 'Giao diện', setLook], ['mic', 'Lời bài hát', setLyrics]]], ['Ứng dụng', [['music', 'Giới thiệu', setAbout]]]];
+const SETTINGS = [['Nghe nhạc', [['play', 'Phát nhạc', setPlayback], ['sparkles', 'Nội dung', setContent]]], ['Giao diện', [['disc', 'Giao diện', setLook], ['mic', 'Lời bài hát', setLyrics]]], ['Ứng dụng', [['user', 'Tài khoản', setAccount], ['music', 'Giới thiệu', setAbout]]]];
 function settings() {
     const nav = el('div', 'tabs');
     const crumb = el('b');
@@ -1235,6 +1379,9 @@ function setLyrics(body) {
     section(body, 'Đồng bộ lời bài hát', [
         setRow('Lời bài hát sau (+0,1 s)', 'Khi lời chạy trước giọng hát.', at, by(1)), setRow('Lời bài hát trước đó (−0,1 s)', 'Khi lời chạy sau giọng hát.', null, by(-1))
     ]);
+}
+function setAccount(body) {
+    section(body, '', [setRow(me ? me.name : 'Đăng nhập Google', me ? me.out ? 'Phiên đã hết hạn' : 'Đã đăng nhập trên TV này' : 'Lấy thư viện, bài đã thích và gợi ý của bạn', el('em', '', me && !me.out ? 'Quản lý' : 'Đăng nhập'), accountBox)]);
 }
 function setAbout(body) {
     const x = new XMLHttpRequest();
@@ -1908,7 +2055,7 @@ function build() {
     ui.hints = el('div', 'hints');
     ui.top = el('div', 'top', [
         ui.backward = button('tool', icon('left'), function () { step(-1); }), ui.forward = button('tool', icon('right'), function () { step(1); }),
-        button('tool', refreshIcon(), refresh), ui.search, ui.hints
+        button('tool', refreshIcon(), refresh), ui.search, el('div', 'sp'), ui.account = button('who2', [], accountBox), ui.hints
     ]);
     ui.pages = el('div', 'pages');
     ui.queue = queuePane('queue');
@@ -1944,10 +2091,17 @@ function build() {
     backdrop.start(canvas);
     drawState();
     drawVolume();
-    drawMine();
+    drawAccount();
     focus(ui.start);
-    go('home', homePage);
-    here().wanted = true;
+    restore().then(function () {
+        drawAccount();
+        drawMine();
+        go('home', homePage);
+        here().wanted = true;
+        sync();
+        setTimeout(keepAccount, 20000);
+        setInterval(keepAccount, 5 * 60000);
+    });
 
     if (TV) {
         ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'MediaFastForward', 'MediaRewind', 'MediaTrackNext', 'MediaTrackPrevious',
@@ -1959,7 +2113,7 @@ function build() {
     document.addEventListener('visibilitychange', function () { if (!document.hidden && player.want && audio.paused && audio.src) start(); });
     requestAnimationFrame(frame);
     window.NM.ready();
-    window.NM.test = { player: player, audio: audio, song: song, parseTtml: parseTtml, parseLrc: parseLrc, index: index, focused: function () { return focused; }, errors: errors, backdrop: backdrop, ui: ui, go: function (key, kind, id) { open({ kind: kind, id: id }); } };
+    window.NM.test = { player: player, audio: audio, song: song, parseTtml: parseTtml, parseLrc: parseLrc, index: index, focused: function () { return focused; }, errors: errors, backdrop: backdrop, ui: ui, like: like, signOut: signOut, go: function (key, kind, id) { open({ kind: kind, id: id }); } };
 }
 
 if (!window.NM.started) { window.NM.started = true; build(); }

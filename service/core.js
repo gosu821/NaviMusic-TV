@@ -1,4 +1,4 @@
-// NaviMusic TV: YouTube Music without an account, on the TV's own Node.js.
+// NaviMusic TV: YouTube Music, with or without an account, on the TV's own Node.js.
 // A port of the parts of ytm-rs (GPL-3.0) that fetch and read YouTube Music: src/ytmapi.rs,
 // src/ytm.rs, src/innertube.rs, src/lyrics.rs. When YouTube changes, update them together.
 // Plain ES5: 2018 TVs run Node.js 4.
@@ -8,6 +8,8 @@ var http = require('http');
 var https = require('https');
 var urls = require('url');
 var zlib = require('zlib');
+var crypto = require('crypto');
+var os = require('os');
 
 var MUSIC = 'https://music.youtube.com';
 var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -27,7 +29,7 @@ var IOS_PRODUCER = {
 };
 
 // Where YouTube is reached; the tests put a fake one here.
-var hosts = { music: MUSIC, youtube: 'https://www.youtube.com', unison: 'https://unison.betterlyrics.org', lrclib: 'https://lrclib.net' };
+var hosts = { music: MUSIC, youtube: 'https://www.youtube.com', accounts: 'https://accounts.youtube.com', unison: 'https://unison.betterlyrics.org', lrclib: 'https://lrclib.net' };
 
 // ------------------------------------------------------------------ HTTP
 
@@ -59,7 +61,7 @@ function request(opts, done) {
         for (k in opts.headers) headers[k] = opts.headers[k];
         if (!headers['User-Agent']) headers['User-Agent'] = UA;
         if (!headers.Range) headers['Accept-Encoding'] = 'gzip';
-        var body = opts.body === undefined ? null : new Buffer(JSON.stringify(opts.body), 'utf8');
+        var body = opts.body === undefined ? null : new Buffer(typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body), 'utf8');
         if (body) {
             headers['Content-Type'] = 'application/json';
             headers['Content-Length'] = body.length;
@@ -72,6 +74,7 @@ function request(opts, done) {
                 res.resume();
                 return go(urls.resolve(url, res.headers.location));
             }
+            if (opts.cookies && res.headers['set-cookie']) opts.cookies(res.headers['set-cookie']);
             var parts = [];
             res.on('data', function (d) { parts.push(d); });
             res.on('error', finish);
@@ -142,15 +145,18 @@ function session(done) {
 
 var locale = { hl: 'vi', gl: 'VN' };
 
-function call(endpoint, body, done) {
+function call(endpoint, body, done) { send(endpoint, body, null, done); }
+
+function send(endpoint, body, who, done) {
     session(function (s) {
         var payload = {};
+        var visitor = who && who.visitor || s.visitor;
         var k;
         for (k in body) payload[k] = body[k];
         payload.context = {
             client: {
                 clientName: 'WEB_REMIX', clientVersion: s.version, platform: 'DESKTOP', originalUrl: MUSIC,
-                visitorData: s.visitor, hl: locale.hl, gl: locale.gl
+                visitorData: visitor, hl: locale.hl, gl: locale.gl
             },
             request: { useSsl: true },
             user: { lockedSafetyMode: false }
@@ -159,13 +165,189 @@ function call(endpoint, body, done) {
             Origin: MUSIC, 'X-Origin': MUSIC, Referer: MUSIC, Cookie: CONSENT,
             'X-YouTube-Client-Name': '67', 'X-YouTube-Client-Version': s.version
         };
-        if (s.visitor) headers['X-Goog-Visitor-Id'] = s.visitor;
-        getJson({ url: hosts.music + '/youtubei/v1/' + endpoint + '?prettyPrint=false', headers: headers, body: payload }, function (err, v) {
-            if (!err && !s.visitor) s.visitor = dig(v, 'responseContext.visitorData') || '';
+        if (visitor) headers['X-Goog-Visitor-Id'] = visitor;
+        if (who) sign(who, headers);
+        var opts = { url: hosts.music + '/youtubei/v1/' + endpoint + '?prettyPrint=false', headers: headers, body: payload };
+        if (who) opts.cookies = function (lines) { renew(who, lines); };
+        getJson(opts, function (err, v) {
+            if (!err && !who && !s.visitor) s.visitor = dig(v, 'responseContext.visitorData') || '';
             done(err, v);
         });
     });
 }
+
+// ------------------------------------------------------------------ the Google account
+//
+// The session cookies of a sign-in made for this TV (src/webmusic.rs, Session). They live
+// here while the app runs and in the app's own storage on the TV, go only to YouTube, and
+// are given out only to who knows `key`, which the app made up: any page open in the TV's
+// browser can reach this server too.
+
+var account = null; // {key, cookie, index, page, visitor, name, photo, out}
+var rotated = 0;
+
+function jar(cookie) {
+    return cookie.split(';').map(function (kv) {
+        var i = kv.indexOf('=');
+        return i < 0 ? null : [kv.slice(0, i).trim(), kv.slice(i + 1).trim()];
+    }).filter(Boolean);
+}
+function cookieOf(who, name) {
+    return some(jar(who.cookie), function (c) { return c[0] === name ? c[1] : ''; }) || '';
+}
+function sign(who, headers) {
+    var now = Math.floor(Date.now() / 1000);
+    headers.Cookie = who.cookie;
+    headers.Authorization = [['SAPISIDHASH', 'SAPISID'], ['SAPISID1PHASH', '__Secure-1PAPISID'], ['SAPISID3PHASH', '__Secure-3PAPISID']].map(function (p) {
+        var sid = cookieOf(who, p[1]);
+        return sid ? p[0] + ' ' + now + '_' + crypto.createHash('sha1').update(now + ' ' + sid + ' ' + MUSIC).digest('hex') : '';
+    }).filter(Boolean).join(' ');
+    headers['X-Goog-AuthUser'] = String(who.index || 0);
+    if (who.page) headers['X-Goog-PageId'] = who.page;
+}
+// Google replaces the cookies as they're used, and takes a copy that doesn't follow for stolen.
+function renew(who, lines) {
+    var all = jar(who.cookie);
+    arr(lines).forEach(function (line) {
+        var parts = line.split(';');
+        var c = jar(parts[0])[0];
+        if (!c || !c[1]) return;
+        var at = {};
+        parts.slice(1).forEach(function (a) { var i = a.indexOf('='); if (i > 0) at[a.slice(0, i).trim().toLowerCase()] = a.slice(i + 1).trim(); });
+        if (String(at.domain || '').replace(/^\./, '').toLowerCase() !== 'youtube.com') return;
+        if (at['max-age'] !== undefined ? Number(at['max-age']) <= 0 : at.expires && Date.parse(at.expires.replace(/-/g, ' ')) < Date.now()) return;
+        var old = some(all, function (o) { return o[0] === c[0] ? o : null; });
+        if (old) old[1] = c[1]; else all.push(c);
+    });
+    who.cookie = all.map(function (c) { return c[0] + '=' + c[1]; }).join('; ');
+}
+function rotate() {
+    var who = account;
+    if (!who || Date.now() - rotated < 60000) return;
+    rotated = Date.now();
+    request({
+        url: hosts.accounts + '/RotateCookies', body: '[000,"-0000000000000000000"]',
+        headers: { Origin: 'https://accounts.youtube.com', Cookie: who.cookie }, cookies: function (l) { renew(who, l); }
+    }, function (err, res) { if (!err && res.status === 401) who.out = true; });
+}
+setInterval(rotate, 10 * 60 * 1000).unref();
+
+// As the signed-in account. YouTube refuses the odd request and takes it a moment later.
+function signed(endpoint, body, done) {
+    var who = account;
+    var waits = [700, 2000, 4000];
+    if (!who) return done(new Failure('Chưa đăng nhập', 401));
+    (function again() {
+        send(endpoint, body, who, function (err, v) {
+            if (err && [403, 502, 503, 504].indexOf(err.status) >= 0 && waits.length) return setTimeout(again, waits.shift());
+            if (!err) arr(dig(v, 'responseContext.serviceTrackingParams')).forEach(function (s) {
+                arr(s.params).forEach(function (p) { if (p.key === 'logged_in') who.out = p.value === '0'; });
+            });
+            done(err, v);
+        });
+    })();
+}
+function as(q) { return q.me ? signed : call; }
+
+// Cookies to an account: YouTube's own page says whose they are.
+function enter(cookie, key, done) {
+    var who = { key: key, cookie: cookie, index: 0, page: '', visitor: '', name: '', photo: '', out: false };
+    if (!cookieOf(who, 'SAPISID') && !cookieOf(who, '__Secure-1PAPISID')) return done(new Failure('Phiên đăng nhập thiếu cookie'));
+    request({ url: hosts.youtube + '/results?search_query=', headers: { Cookie: cookie }, cookies: function (l) { renew(who, l); } }, function (err, res) {
+        if (err) return done(err);
+        var html = res.body.toString('utf8');
+        if (html.indexOf('"USER_SESSION_ID":"') < 0) return done(new Failure('YouTube không nhận phiên đăng nhập này'));
+        var sync = between(html, '"datasyncId":"', '"').split('||');
+        who.page = sync[1] ? sync[0] : '';
+        who.index = Number(between(html, '"SESSION_INDEX":"', '"')) || 0;
+        who.visitor = between(html, '"VISITOR_DATA":"', '"');
+        try { who.visitor = JSON.parse('"' + who.visitor + '"'); } catch (e) { who.visitor = ''; }
+        send('account/account_menu', {}, who, function (err, v) {
+            var h = err ? null : find(v, 'activeAccountHeaderRenderer');
+            who.name = text(h && h.accountName) || 'Đã đăng nhập';
+            who.photo = thumb(dig(h, 'accountPhoto.thumbnails'));
+            account = who;
+            rotated = 0;
+            done(null, who);
+        });
+    });
+}
+function find(v, key) {
+    if (!v || typeof v !== 'object') return null;
+    if (v[key]) return v[key];
+    return some(Object.keys(v), function (k) { return find(v[k], key); });
+}
+
+// Signing in: a phone on the same Wi-Fi, where the listener signs in on Google's page, sends
+// the cookies here, sealed with the code this TV shows (AES-256-GCM, the key by PBKDF2).
+// It listens only while that code is on screen.
+
+var PAIR_PORT = Number(process.env.NM_PAIR_PORT) || 8932;
+var LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // none that look alike
+var pairing = null; // {key, code, state, note, tries, server, timer}
+
+function stopPairing() {
+    if (!pairing) return;
+    clearTimeout(pairing.timer);
+    try { pairing.server.close(); } catch (e) { /* never opened */ }
+    pairing.open = false;
+}
+function startPairing(key, done) {
+    stopPairing();
+    var code = '';
+    while (code.length < 8) {
+        var b = crypto.randomBytes(1)[0];
+        if (b < LETTERS.length * 8) code += LETTERS[b % LETTERS.length];
+    }
+    var me = pairing = { key: key, code: code, state: 'waiting', note: '', tries: 0, open: true };
+    me.server = http.createServer(function (req, res) { paired(me, req, res); });
+    me.server.on('error', function (e) { me.state = 'failed'; me.note = e.message; done(new Failure('Không mở được cổng nhận đăng nhập: ' + e.message)); done = function () {}; });
+    me.server.listen(PAIR_PORT, '0.0.0.0', function () {
+        var ips = [];
+        var nets = os.networkInterfaces();
+        Object.keys(nets).forEach(function (n) { nets[n].forEach(function (a) { if (a.family === 'IPv4' && !a.internal) ips.push(a.address); }); });
+        done(null, { code: code, ips: ips });
+        done = function () {};
+    });
+    me.timer = setTimeout(function () { if (me.state === 'waiting') me.state = 'expired'; if (pairing === me) stopPairing(); }, 10 * 60 * 1000);
+}
+function paired(me, req, res) {
+    function say(status, body) { body = new Buffer(body, 'utf8'); res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length, Connection: 'close' }); res.end(body); }
+    if (!me.open) return say(410, 'expired');
+    if (req.method === 'GET') return say(req.url === '/hello' ? 200 : 404, 'navimusic-tv');
+    // A web page can't send this: only the app does.
+    if (req.url !== '/signin' || req.headers.origin) return say(404, 'no');
+    read(req, 256 * 1024, function (err, body) {
+        if (err) return say(413, 'too big');
+        var raw = new Buffer(body, 'base64');
+        if (raw.length < 45) return say(400, 'bad');
+        if (++me.tries > 12) { me.state = 'expired'; stopPairing(); return say(410, 'expired'); }
+        crypto.pbkdf2(me.code, raw.slice(0, 16), 100000, 32, 'sha256', function (err, secret) {
+            var v = null;
+            try {
+                var d = crypto.createDecipheriv('aes-256-gcm', secret, raw.slice(16, 28));
+                d.setAuthTag(raw.slice(raw.length - 16));
+                v = JSON.parse(Buffer.concat([d.update(raw.slice(28, raw.length - 16)), d.final()]).toString('utf8'));
+            } catch (e) { return say(403, 'wrong code'); }
+            if (!v.cookie) { me.state = 'phone'; return say(200, 'ok'); }
+            me.state = 'checking';
+            enter(String(v.cookie), me.key, function (err, who) {
+                me.state = err ? 'waiting' : 'done';
+                me.note = err ? err.message : '';
+                if (err) return say(422, err.message);
+                say(200, who.name);
+                stopPairing();
+            });
+        });
+    });
+}
+function read(req, most, done) {
+    var parts = [];
+    var size = 0;
+    req.on('data', function (d) { size += d.length; if (size <= most) parts.push(d); });
+    req.on('end', function () { done(size > most ? new Failure('quá lớn', 413) : null, Buffer.concat(parts).toString('utf8')); });
+}
+function shown(who) { return who ? { name: who.name, photo: who.photo, out: who.out } : null; }
 
 // ------------------------------------------------------------------ reading answers
 
@@ -353,8 +535,10 @@ function shelves(contents) {
 
 function continuation(sec) { return dig(sec, 'continuations.0.nextContinuationData.continuation') || ''; }
 function itemToken(items) {
-    var last = items[items.length - 1];
-    return dig(last, 'continuationItemRenderer.continuationEndpoint.continuationCommand.token') || '';
+    return some(items, function (i) {
+        var more = dig(i, 'continuationItemRenderer.continuationEndpoint');
+        return more ? some([more].concat(arr(dig(more, 'commandExecutorCommand.commands'))), function (c) { return dig(c, 'continuationCommand.token'); }) : null;
+    }) || '';
 }
 function sections(v) { return dig(v, 'contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer'); }
 
@@ -758,15 +942,15 @@ function together(jobs, done) {
 
 var ops = {
     home: function (q, done) {
-        call('browse', q.more ? { continuation: q.more } : q.params ? { browseId: 'FEmusic_home', params: q.params } : { browseId: 'FEmusic_home' }, through(parseHome, done));
+        as(q)('browse', q.more ? { continuation: q.more } : q.params ? { browseId: 'FEmusic_home', params: q.params } : { browseId: 'FEmusic_home' }, through(parseHome, done));
     },
     explore: function (q, done) {
         together({
             charts: function (d) {
-                call('browse', { browseId: 'FEmusic_charts', params: 'sgYPRkVtdXNpY19leHBsb3Jl', formData: { selectedValues: [locale.gl] } }, through(function (v) { return shelves(dig(sections(v), 'contents')); }, d));
+                as(q)('browse', { browseId: 'FEmusic_charts', params: 'sgYPRkVtdXNpY19leHBsb3Jl', formData: { selectedValues: [locale.gl] } }, through(function (v) { return shelves(dig(sections(v), 'contents')); }, d));
             },
-            albums: function (d) { call('browse', { browseId: 'FEmusic_new_releases_albums' }, through(function (v) { return shelves(dig(sections(v), 'contents')); }, d)); },
-            moods: function (d) { call('browse', { browseId: 'FEmusic_moods_and_genres' }, through(parseMoods, d)); }
+            albums: function (d) { as(q)('browse', { browseId: 'FEmusic_new_releases_albums' }, through(function (v) { return shelves(dig(sections(v), 'contents')); }, d)); },
+            moods: function (d) { as(q)('browse', { browseId: 'FEmusic_moods_and_genres' }, through(parseMoods, d)); }
         }, function (err, r) {
             if (err) return done(err);
             var fresh = r.albums || [];
@@ -775,15 +959,15 @@ var ops = {
         });
     },
     mood: function (q, done) {
-        call('browse', { browseId: 'FEmusic_moods_and_genres_category', params: q.id }, through(function (v) {
+        as(q)('browse', { browseId: 'FEmusic_moods_and_genres_category', params: q.id }, through(function (v) {
             return { title: text(dig(v, 'header.musicHeaderRenderer.title')), shelves: shelves(dig(sections(v), 'contents')) };
         }, done));
     },
-    suggest: function (q, done) { call('music/get_search_suggestions', { input: q.q }, through(parseSuggest, done)); },
+    suggest: function (q, done) { as(q)('music/get_search_suggestions', { input: q.q }, through(parseSuggest, done)); },
     search: function (q, done) {
-        function only(params) { return function (d) { call('search', { query: q.q, params: params }, through(parseSearchRows, d)); }; }
+        function only(params) { return function (d) { as(q)('search', { query: q.q, params: params }, through(parseSearchRows, d)); }; }
         together({
-            all: function (d) { call('search', { query: q.q }, through(parseSearchAll, d)); },
+            all: function (d) { as(q)('search', { query: q.q }, through(parseSearchAll, d)); },
             songs: only(SONGS), albums: only(ALBUMS), artists: only(ARTISTS), playlists: only(PLAYLISTS)
         }, function (err, r) {
             if (err) return done(err);
@@ -794,19 +978,19 @@ var ops = {
             done(null, { top: all.top || null, songs: list('songs', 'song'), albums: list('albums', 'album'), artists: list('artists', 'artist'), playlists: list('playlists', 'playlist') });
         });
     },
-    album: function (q, done) { call('browse', { browseId: q.id }, through(parseAlbum, done, q.id)); },
+    album: function (q, done) { as(q)('browse', { browseId: q.id }, through(parseAlbum, done, q.id)); },
     playlist: function (q, done) {
-        if (q.more) return call('browse', { continuation: q.more }, through(parsePlaylistMore, done));
-        call('browse', { browseId: 'VL' + q.id }, through(parsePlaylist, done, q.id));
+        if (q.more) return as(q)('browse', { continuation: q.more }, through(parsePlaylistMore, done));
+        as(q)('browse', { browseId: 'VL' + q.id }, through(parsePlaylist, done, q.id));
     },
-    artist: function (q, done) { call('browse', { browseId: q.id }, through(parseArtist, done, q.id)); },
+    artist: function (q, done) { as(q)('browse', { browseId: q.id }, through(parseArtist, done, q.id)); },
     radio: function (q, done) {
         var body = q.more ? { continuation: q.more }
             : q.list ? { playlistId: q.list, params: 'wAEB' }
                 : { playlistId: 'RDAMVM' + q.id, params: 'wAEB8gECeAE%3D', tunerSettingValue: 'AUTOMIX_SETTING_NORMAL' };
         body.enablePersistentPlaylistPanel = true;
         body.isAudioOnly = true;
-        call('next', body, through(function (v) {
+        as(q)('next', body, through(function (v) {
             var at = 'contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.0.tabRenderer.content.musicQueueRenderer.content.playlistPanelRenderer';
             return parsePanel(q.more ? dig(v, 'continuationContents.playlistPanelContinuation') : dig(v, at));
         }, done));
@@ -817,8 +1001,76 @@ var ops = {
             done(null, { size: s.size, mime: s.mime, codecs: s.codecs, dur: s.dur, gain: s.gain, cut: s.cut, hls: !!s.hls });
         });
     },
-    lyrics: lyrics
+    lyrics: lyrics,
+
+    // ---- the account
+    pair: function (q, done) { if (!q.k || String(q.k).length < 24) return done(new Failure('Thiếu khóa', 400)); startPairing(String(q.k), done); },
+    paired: function (q, done) { // how signing in goes; once done, what to keep
+        if (!pairing || pairing.key !== q.k) return done(null, { state: 'expired' });
+        done(null, { state: pairing.state, note: pairing.note, account: pairing.state === 'done' ? account : null });
+    },
+    unpair: function (q, done) { if (pairing && pairing.key === q.k) stopPairing(); done(null, {}); },
+    account: function (q, done) { done(null, q.me ? account : {}); }, // with the cookies as they are now
+    signout: function (q, done) { if (q.me) account = null; done(null, {}); },
+    library: function (q, done) {
+        together({
+            playlists: function (d) { saved('4qmFsgIrEhdGRW11c2ljX2xpa2VkX3BsYXlsaXN0cxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D', d); },
+            albums: function (d) { saved('4qmFsgIoEhRGRW11c2ljX2xpa2VkX2FsYnVtcxoQZ2dNR0tnUUlBQkFCb0FZQg%3D%3D', d); },
+            artists: function (d) {
+                signed('browse', { browseId: 'FEmusic_library_corpus_artists' }, function (err, v) {
+                    if (err) return d(err);
+                    var shelf = some(arr(dig(sections(v), 'contents')), function (s) { return s.musicShelfRenderer; }) || {};
+                    pages(cards(shelf.contents), continuation(shelf) || itemToken(arr(shelf.contents)), d);
+                });
+            }
+        }, function (err, r) {
+            if (err) return done(err);
+            // One part missing isn't an empty one: the app keeps what it had.
+            done(null, { playlists: r.playlists && r.playlists.filter(function (i) { return i.id !== 'LM'; }), albums: r.albums, artists: r.artists, me: shown(account) });
+        });
+    },
+    like: function (q, done) { signed(q.on === '1' ? 'like/like' : q.on === '-1' ? 'like/dislike' : 'like/removelike', { target: { videoId: q.id } }, done1(done)); },
+    save: function (q, done) {
+        var on = q.on === '1';
+        if (q.kind === 'artist') return signed(on ? 'subscription/subscribe' : 'subscription/unsubscribe', { channelIds: [q.id] }, done1(done));
+        function list(id) { signed(on ? 'like/like' : 'like/removelike', { target: { playlistId: id } }, done1(done)); }
+        if (q.kind !== 'album') return list(q.id);
+        call('browse', { browseId: q.id }, function (err, v) { // an album is saved by its playlist
+            if (err) return done(err);
+            var id = (/[?&]list=(OLAK[\w-]+)/.exec(dig(v, 'microformat.microformatDataRenderer.urlCanonical') || '') || /"(OLAK5uy_[\w-]+)"/.exec(JSON.stringify(v)) || [])[1];
+            if (!id) return done(new Failure('Không lưu được album này'));
+            list(id);
+        });
+    }
 };
+function done1(done) {
+    return function (err, v) {
+        if (!err && v.status && String(v.status).indexOf('SUCCEEDED') < 0) err = new Failure('YouTube Music không nhận thay đổi này');
+        done(err, {});
+    };
+}
+
+// The library's grids and lists, every page of them.
+function cards(items) { return present(arr(items).map(function (i) { return item(i); })).filter(function (i) { return i.kind !== 'song'; }); }
+function pages(list, token, done, n) {
+    if (!token || (n || 0) >= 20) return done(null, list);
+    signed('browse', { continuation: token }, function (err, v) {
+        if (err) return done(null, list); // keeps the pages it has
+        var items = dig(v, 'onResponseReceivedActions.0.appendContinuationItemsAction.continuationItems');
+        var c = dig(v, 'continuationContents.gridContinuation') || dig(v, 'continuationContents.musicShelfContinuation') || {};
+        items = arr(items || c.items || c.contents);
+        if (!items.length) return done(null, list);
+        pages(list.concat(cards(items)), continuation(c) || itemToken(items), done, (n || 0) + 1);
+    });
+}
+function saved(token, done) {
+    signed('browse', { continuation: token }, function (err, v) {
+        if (err) return done(err);
+        var grid = some(arr(dig(v, 'continuationContents.sectionListContinuation.contents')), function (s) { return s.gridRenderer; }) || {};
+        pages(cards(grid.items), continuation(grid) || itemToken(arr(grid.items)), done);
+    });
+}
+
 
 function fail(res, err) {
     if (res.headersSent) return res.destroy();
@@ -835,8 +1087,22 @@ function handle(req, res) {
     if (u.pathname === '/hls') { sendHls(String(q.id), 'http://' + req.headers.host, res); return true; }
     if (u.pathname === '/art') { sendArt(q.u, res); return true; }
     if (u.pathname === '/seg') { sendSegment(q.u, res); return true; }
+    if (u.pathname === '/account' && req.method === 'POST') { // the app starting: the sign-in it kept
+        read(req, 256 * 1024, function (err, body) {
+            var v = null;
+            try { v = JSON.parse(body); } catch (e) { /* refused below */ }
+            if (err || !v || !v.key || !v.cookie || (account && account.key !== v.key)) return fail(res, new Failure('Không hợp lệ', 400));
+            // Its own copy is newer when this service outlived the page.
+            if (!account) { account = v; rotated = 0; rotate(); }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+            res.end(JSON.stringify(shown(account)));
+        });
+        return true;
+    }
     var m = /^\/api\/([a-z]+)$/.exec(u.pathname);
     if (!m || !Object.prototype.hasOwnProperty.call(ops, m[1])) return false;
+    q.me = !!account && q.k === account.key;
+    if (!q.me && /^(library|like|save)$/.test(m[1])) { fail(res, new Failure('Chưa đăng nhập', 401)); return true; }
     ops[m[1]](q, function (err, v) {
         if (err) return fail(res, err);
         var body = new Buffer(JSON.stringify(v), 'utf8');

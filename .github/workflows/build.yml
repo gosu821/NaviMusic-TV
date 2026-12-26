@@ -32,6 +32,11 @@ jobs:
           curl -fsS localhost:8942/ping; echo
           curl -fsS localhost:8942/app.js | cmp - js/app.js
           curl -fsS "localhost:8942/api/album?id=MPREb_2RMNn9eb6i1" | head -c 600; echo
+          # signing in: that Node.js opens what a phone seals
+          K=aaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          C=$(curl -fsS "localhost:8942/api/pair?k=$K" | python3 -c "import json,sys;print(json.load(sys.stdin)['code'])")
+          time node test/phone.js "$C" | tee /tmp/phone.txt
+          grep -qx "200 ok" /tmp/phone.txt
           kill %1
       - name: Drive it with a remote's keys
         run: |

@@ -30,7 +30,21 @@ const one = (contents, extra) => ({ contents: { singleColumnBrowseResultsRendere
 const two = (h, contents) => ({ contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{ musicResponsiveHeaderRenderer: h }] } } } }], secondaryContents: { sectionListRenderer: { contents } } } } });
 const more = (token) => ({ continuations: [{ nextContinuationData: { continuation: token } }] });
 
-function browse(b) {
+// A signed-in request carries the cookies as last renewed, and their hash.
+let sidts = 'one';
+const writes = [];
+function isSigned(h) {
+    const m = /SAPISIDHASH (\d+)_(\w+)/.exec(h.authorization || '');
+    return !!m && /SAPISID=abc/.test(h.cookie) && h.cookie.includes('__Secure-1PSIDTS=' + sidts)
+        && m[2] === require('crypto').createHash('sha1').update(m[1] + ' abc https://music.youtube.com').digest('hex');
+}
+
+function browse(b, signed) {
+    if (signed && b.browseId === 'VLLM') return two({ title: T('Nhạc đã thích') }, [{ musicPlaylistShelfRenderer: { contents: some(7, row) } }]);
+    if (signed && b.browseId === 'FEmusic_library_corpus_artists') return one([{ musicShelfRenderer: { contents: [] } }]);
+    if (signed && /^4qmFsgIrEhdGRW11c2lj/.test(b.continuation)) return { continuationContents: { sectionListContinuation: { contents: [{ gridRenderer: Object.assign({ items: some(3, (n) => card(n, 'PLAYLIST')) }, more('grid2')) }] } } };
+    if (signed && b.continuation === 'grid2') return { continuationContents: { gridContinuation: { items: some(2, (n) => card(n, 'PLAYLIST'), 40) } } };
+    if (signed && /^4qmFsgIoEhRGRW11c2lj/.test(b.continuation)) return { continuationContents: { sectionListContinuation: { contents: [{ gridRenderer: { items: some(4, (n) => card(n, 'ALBUM')) } }] } } };
     if (b.continuation === 'home2') return { continuationContents: { sectionListContinuation: { contents: [shelf('Thêm cho bạn', some(10, (n) => card(n, 'ALBUM')))] } } };
     if (b.continuation === 'list2') return { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: some(30, row, 100) } }] };
     switch (b.browseId) {
@@ -62,16 +76,26 @@ http.createServer((req, res) => {
     req.on('data', (d) => { body += d; });
     req.on('end', () => {
         const u = new URL(req.url, at);
-        const b = body ? JSON.parse(body) : {};
+        const b = body && body[0] === '{' ? JSON.parse(body) : {};
+        const signed = isSigned(req.headers);
         const json = (v) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
         const p = u.pathname;
         if (p === '/') return res.end('{"INNERTUBE_CLIENT_VERSION":"1.2","VISITOR_DATA":"Cgt4eXo%3D"}');
+        if (p === '/results') return res.end(/SAPISID=abc/.test(req.headers.cookie) ? '{"USER_SESSION_ID":"9","datasyncId":"9||","SESSION_INDEX":"0","VISITOR_DATA":"Cgt4eXo%3D"}' : '{}');
+        if (p === '/RotateCookies') {
+            sidts = 'two';
+            res.writeHead(200, { 'Set-Cookie': ['__Secure-1PSIDTS=two; expires=Fri, 01-Jan-2038 00:00:00 GMT; path=/; domain=.youtube.com; Secure', 'YSC=no; domain=other.com'] });
+            return res.end('[]');
+        }
+        if (p === '/writes') return json(writes);
+        if (p.endsWith('/account_menu')) return json(signed ? { a: [{ activeAccountHeaderRenderer: { accountName: T('Lan'), accountPhoto: { thumbnails: [{ url: at + '/art/5' }] } } }] } : {});
+        if (/\/like\/\w+$/.test(p)) { if (!signed) { res.writeHead(401); return res.end('{}'); } writes.push(p.split('/').pop() + ' ' + (b.target.videoId || b.target.playlistId)); return json({}); }
         if (p.startsWith('/art/')) {
             const h = Number(p.slice(5)) * 47 % 360;
             res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
             return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="hsl(${h},75%,55%)"/><stop offset="1" stop-color="hsl(${(h + 70) % 360},70%,25%)"/></linearGradient></defs><rect width="500" height="500" fill="url(#g)"/><circle cx="330" cy="190" r="110" fill="rgba(255,255,255,.18)"/></svg>`);
         }
-        if (p.endsWith('/browse')) return json(browse(b));
+        if (p.endsWith('/browse')) return json(browse(b, signed));
         if (p.endsWith('/next')) return json(b.continuation ? { continuationContents: { playlistPanelContinuation: { contents: some(20, panel, 300) } } }
             : { contents: { singleColumnMusicWatchNextResultsRenderer: { tabbedRenderer: { watchNextTabbedResultsRenderer: { tabs: [{ tabRenderer: { content: { musicQueueRenderer: { content: { playlistPanelRenderer: { contents: some(25, panel, 200), continuations: [{ nextRadioContinuationData: { continuation: 'r2' } }] } } } } } }] } } } } });
         if (p.endsWith('/get_search_suggestions')) return json({ contents: [{ searchSuggestionsSectionRenderer: { contents: ['sơn tùng', 'sơn tùng m-tp'].map((t) => ({ searchSuggestionRenderer: { suggestion: T(t) } })) } }] });

@@ -2,7 +2,7 @@
 
 # NaviMusic TV (Samsung TV)
 
-[ytm-rs](https://github.com/grapedjuice/ytm-rs) trên Samsung TV: giao diện chép theo ytm-rs, điều khiển bằng remote. Cho TV chạy Tizen 4.0 trở lên (đời 2018 trở lên). Chạy riêng trên TV, không cần bật máy tính, không cần đăng nhập.
+[ytm-rs](https://github.com/grapedjuice/ytm-rs) trên Samsung TV: giao diện chép theo ytm-rs, điều khiển bằng remote. Cho TV chạy Tizen 4.0 trở lên (đời 2018 trở lên). Chạy riêng trên TV, không cần bật máy tính. Không đăng nhập vẫn nghe được.
 
 ![Trang chủ](docs/home.jpg)
 ![Đang phát](docs/now-playing.jpg)
@@ -15,9 +15,10 @@
 - **Đang phát** với lời chữ lớn, sáng dần từng chữ khi nguồn có; chọn một dòng để phát từ đó; chỉnh lệch lời.
 - Trang chủ (lọc theo tâm trạng), khám phá, tìm kiếm có gợi ý, dán link YouTube, đài phát, tự phát bài tương tự.
 - Thư viện trên TV: bài đã thích, album, danh sách, nghệ sĩ đã lưu, nhật ký nghe.
+- **Đăng nhập Google** bằng điện thoại: trang chủ, thư viện, bài đã thích của bạn; thích và lưu trên TV được ghi vào tài khoản.
 - Tự cập nhật khi mở app.
 
-Khác ytm-rs: chưa có đăng nhập Google, Cùng nghe, Recap, các chủ đề khác, bộ chỉnh âm. Chỉ nghe trực tuyến.
+Khác ytm-rs: chưa có Cùng nghe, Recap, các chủ đề khác, bộ chỉnh âm. Chỉ nghe trực tuyến.
 
 ## Cài lần đầu (khoảng 10 phút, làm một lần)
 
@@ -31,6 +32,14 @@ Samsung chỉ cho cài app ngoài kho khi app được ký riêng cho TV của b
 6. Mở **NaviMusic** trong danh sách ứng dụng của TV.
 
 Sau đó app tự cập nhật. Chỉ phải cài lại khi Cài đặt > Giới thiệu báo "cần cài lại app" hoặc khi chứng chỉ Samsung hết hạn.
+
+## Đăng nhập Google
+
+1. Trên TV bấm **Đăng nhập** ở góc trên bên phải: hiện mã 8 ký tự.
+2. Trên điện thoại (cùng Wi-Fi) mở app [NaviMusic YTM](https://github.com/gosu821/NaviMusic-Android/releases/latest) 0.3.2 trở lên, vào Cài đặt > NaviMusic TV, nhập mã, bấm **Đăng nhập cho TV**.
+3. Đăng nhập trên trang của Google. TV tự vào tài khoản.
+
+Mật khẩu không qua TV. Phiên đăng nhập được mã hóa bằng mã trên TV (AES-256-GCM), chỉ lưu trong app trên TV và chỉ gửi tới YouTube. Đăng xuất: bấm tên tài khoản trên TV.
 
 ## Remote
 
