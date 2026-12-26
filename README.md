@@ -48,7 +48,7 @@ Vào Cài đặt > Giới thiệu, chụp phần **Chẩn đoán**. TV chạy ch
 
 ## Bản mới nhất
 <!-- CHANGELOG:START -->
-- **v1.0.0** (2026-12-26): giao diện chép theo ytm-rs, repo riêng cho Samsung TV
+- **v1.0.1** (2026-12-26): sửa lỗi TV chỉ phát 10 giây đầu, lời bị đứng
 <!-- CHANGELOG:END -->
 
 ## Cho người sửa code
