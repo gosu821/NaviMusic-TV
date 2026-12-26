@@ -57,7 +57,7 @@ Vào Cài đặt > Giới thiệu, chụp phần **Chẩn đoán**. TV chạy ch
 
 ## Bản mới nhất
 <!-- CHANGELOG:START -->
-- **v1.0.1** (2026-12-26): sửa lỗi TV chỉ phát 10 giây đầu, lời bị đứng
+- **v1.1.0** (2026-12-26): đăng nhập Google bằng điện thoại, thư viện và bài đã thích của tài khoản
 <!-- CHANGELOG:END -->
 
 ## Cho người sửa code
