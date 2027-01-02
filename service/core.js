@@ -90,7 +90,7 @@ function request(opts, done) {
                 });
             });
         });
-        current.on('error', function (e) { finish(new Failure(u.hostname + ': ' + e.message)); });
+        current.on('error', function (e) { finish(new Failure(u.hostname + ': ' + e.message + (e.code ? ' (' + e.code + ')' : ''))); });
         if (body) current.write(body);
         current.end();
     }
@@ -250,21 +250,25 @@ function signed(endpoint, body, done) {
 }
 function as(q) { return q.me ? signed : call; }
 
-// Cookies to an account: YouTube's own page says whose they are.
+// Cookies to an account: YouTube's own page says whose they are. A TV whose old Node.js
+// can't read that page ("Parse Error") asks the account menu instead, and then acts as
+// the Google account's first channel.
 function enter(cookie, key, done) {
     var who = { key: key, cookie: cookie, index: 0, page: '', visitor: '', name: '', photo: '', out: false };
     if (!cookieOf(who, 'SAPISID') && !cookieOf(who, '__Secure-1PAPISID')) return done(new Failure('Phiên đăng nhập thiếu cookie'));
-    request({ url: hosts.youtube + '/results?search_query=', headers: { Cookie: cookie }, cookies: function (l) { renew(who, l); } }, function (err, res) {
-        if (err) return done(err);
-        var html = res.body.toString('utf8');
-        if (html.indexOf('"USER_SESSION_ID":"') < 0) return done(new Failure('YouTube không nhận phiên đăng nhập này'));
-        var sync = between(html, '"datasyncId":"', '"').split('||');
-        who.page = sync[1] ? sync[0] : '';
-        who.index = Number(between(html, '"SESSION_INDEX":"', '"')) || 0;
-        who.visitor = between(html, '"VISITOR_DATA":"', '"');
-        try { who.visitor = JSON.parse('"' + who.visitor + '"'); } catch (e) { who.visitor = ''; }
+    request({ url: hosts.youtube + '/results?search_query=', headers: { Cookie: cookie }, cookies: function (l) { renew(who, l); } }, function (pageError, res) {
+        if (!pageError) {
+            var html = res.body.toString('utf8');
+            if (html.indexOf('"USER_SESSION_ID":"') < 0) return done(new Failure('YouTube không nhận phiên đăng nhập này'));
+            var sync = between(html, '"datasyncId":"', '"').split('||');
+            who.page = sync[1] ? sync[0] : '';
+            who.index = Number(between(html, '"SESSION_INDEX":"', '"')) || 0;
+            who.visitor = between(html, '"VISITOR_DATA":"', '"');
+            try { who.visitor = JSON.parse('"' + who.visitor + '"'); } catch (e) { who.visitor = ''; }
+        }
         send('account/account_menu', {}, who, function (err, v) {
             var h = err ? null : find(v, 'activeAccountHeaderRenderer');
+            if (pageError && !h) return done(err || pageError);
             who.name = text(h && h.accountName) || 'Đã đăng nhập';
             who.photo = thumb(dig(h, 'accountPhoto.thumbnails'));
             account = who;
