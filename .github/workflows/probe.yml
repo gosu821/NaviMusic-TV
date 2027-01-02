@@ -1,0 +1,22 @@
+name: probe
+on:
+  push:
+    branches: [probe-signin]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://nodejs.org/dist/v4.4.3/node-v4.4.3-linux-x64.tar.xz | tar xJ -C /tmp
+          cat > /tmp/p.js <<'JS'
+          var https = require('https');
+          ['/results?search_query=', '/', ''].forEach(function (p, i) {
+              var host = i === 2 ? 'music.youtube.com' : 'www.youtube.com';
+              for (var n = 0; n < 3; n++) https.get({ host: host, path: p || '/', headers: { Cookie: 'SOCS=CAI', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0' } }, function (r) {
+                  console.log(host, p, r.statusCode, 'headerBytes', JSON.stringify(r.headers).length, Object.keys(r.headers).join(','));
+                  r.resume();
+              }).on('error', function (e) { console.log(host, p, 'ERR', e.message, e.code, e.bytesParsed); });
+          });
+          JS
+          /tmp/node-v4.4.3-linux-x64/bin/node /tmp/p.js
