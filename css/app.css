@@ -32,7 +32,7 @@ svg { display: block; flex: none; }
 .nav:last-child { margin: 0; }
 .line { flex: none; height: 1px; background: rgba(255,255,255,.08); margin: 1.4rem 0; }
 .side .label { font-weight: 600; font-size: 1.15rem; color: #827c8c; text-transform: uppercase; margin: 0 0 .8rem; }
-.mine { flex: 1; overflow: hidden; margin: 0 -.3rem; padding: .3rem; min-height: 0; }
+.mine { position: relative; flex: 1; overflow: hidden; margin: 0 -.3rem; padding: .3rem; min-height: 0; }
 .pl { height: 4.8rem; border-radius: .8rem; display: flex; align-items: center; padding: 0 .8rem 0 .6rem; }
 .pl .cover { width: 3.6rem; height: 3.6rem; margin-right: 1rem; }
 .pl b { display: block; font-weight: 600; font-size: 1.35rem; line-height: 1.9rem; }
@@ -240,16 +240,34 @@ section { margin-top: 2.6rem; }
 .lyrics { position: absolute; left: 0; right: 0; top: 0; bottom: 0; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 13%, #000 87%, transparent); }
 .lyrics .l { font-weight: 800; font-size: 4.8rem; line-height: 1.333; padding: 1.4rem 1.3rem; color: rgba(255,255,255,.85); transform-origin: 1.3rem 50%; }
 .lyrics.synced .l { padding: 3.2rem 1.3rem; color: rgba(255,255,255,.3); transform: scale(.95); transition: transform .166s, color .33s; }
-.lyrics.synced .l.now { color: #fff; transform: scale(1); }
+.lyrics.synced .l.now { transform: scale(1); }
 .lyrics .l.focus { color: rgba(255,255,255,.75) !important; }
 .held .lyrics .l { transition: none; }
 .lyrics.synced:before { content: ''; display: block; height: 22rem; }
 .lyrics:after { content: ''; display: block; height: 44rem; }
 .lyrics small { display: block; padding: 2rem 1.3rem; font-size: 1.5rem; color: rgba(255,255,255,.45); }
 .lyrics .note { padding: 14% 1.3rem 1rem; font-size: 1.5rem; color: rgba(255,255,255,.5); }
-.lyrics .l span { white-space: pre-wrap; }
-.lyrics .now span { color: transparent; -webkit-text-fill-color: transparent; background: linear-gradient(90deg, #fff 45%, rgba(255,255,255,.3) 55%) 100% 0; background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; }
-.lyrics .now span.sung { -webkit-filter: drop-shadow(0 0 .7rem rgba(255,255,255,.4)); filter: drop-shadow(0 0 .7rem rgba(255,255,255,.4)); }
+.lyrics .l.duet { text-align: right; transform-origin: 100% 50%; }
+.lyrics .l.choir { text-align: center; transform-origin: 50% 50%; }
+.lyrics .bg { font-size: .75em; font-weight: 600; opacity: .78; margin-top: .3em; }
+.lyrics .g { display: inline-block; white-space: nowrap; }
+.lyrics .w, .lyrics .c { display: inline-block; }
+.lyrics .now .w:not(.ls) .ink { color: transparent; -webkit-text-fill-color: transparent; background-image: linear-gradient(90deg, rgba(255,255,255,.3), rgba(255,255,255,.3)); -webkit-background-clip: text; background-clip: text; }
+.lyrics .now .w.ls { color: rgba(255,255,255,.3); transition: color .33s; }
+.lyrics .now .w.ls.lit { color: #fff; }
+/* sung: the word lifts and glows; a held one's letters rise in a wave; its group pops */
+.lyrics .now .w.lit:not(.held):not(.ls) { animation: lift .9s ease-out forwards; }
+.lyrics .now .c.lit { animation: swell .9s ease-in-out both; }
+/* the glow is a second, unseen copy of the word that casts only its shadow, and fades */
+.lyrics .w, .lyrics .c { position: relative; }
+.lyrics .now .w.lit[data-t]:after, .lyrics .now .c.lit:after { content: attr(data-t); position: absolute; left: 0; top: 0; color: transparent; -webkit-text-fill-color: transparent; text-shadow: 0 0 .8rem rgba(255,255,255,.5); opacity: 0; animation: glow 1.2s ease; }
+.lyrics .was { animation: gone .5s ease; }
+@keyframes lift { 40% { transform: translateY(-.05em); } 100% { transform: translateY(-.02em); } }
+@keyframes swell { 40% { transform: translateY(-.05em) scale(1.11); } 100% { transform: translateY(-.02em) scale(1); } }
+@keyframes glow { from { opacity: 1; } to { opacity: 0; } }
+@keyframes gone { from { color: #fff; } }
+@keyframes pop { 12.5% { transform: translateX(.05em) scaleX(1.025); } 75% { transform: none; } }
+.lyrics .now .g.pop { animation: pop 1s ease; }
 .lyrics .l u { display: inline-block; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: #fff; margin-right: 1.4rem; opacity: .25; }
 .quiet { position: absolute; left: 1.3rem; right: 0; top: 42%; font-size: 2rem; color: rgba(255,255,255,.55); }
 .next { display: none; position: absolute; left: 0; right: 0; top: 2.4rem; bottom: 0; }

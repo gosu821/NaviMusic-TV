@@ -54,6 +54,21 @@ try:
         # Home
         page.wait_for_selector(".track", timeout=15000)
         time.sleep(0.4)
+        seen = "() => { const f = NM.test.focused(), r = f.getBoundingClientRect(); return r.top > -2 && r.bottom < innerHeight + 2 && r.left > -2 && r.right < innerWidth + 2; }"
+        lost = []
+        for code in [D] * 12 + [R] * 8 + [L] * 3 + [U] * 12:
+            key(code, wait=0.6)
+            if not js(seen):
+                lost.append((code, at()))
+        check("scrolling: what's chosen is on screen", not lost, lost[:3])
+        for code in [D] * 8 + [R] * 8 + [U] * 3 + [L] * 3 + [D] * 4:
+            key(code, wait=0.03)
+        time.sleep(0.8)
+        check("fast keys: still on screen", js(seen), at())
+        check("nothing is left sliding", js("[...document.querySelectorAll('.pages *, .mine *')].filter(e => e.style.transform.includes('translate3d')).length") == 0)
+        page.reload()
+        page.wait_for_selector(".track", timeout=15000)
+        time.sleep(0.4)
         check("starts in Home's page", "chip" in at(), at())
         shot("1-home")
         key(D)
@@ -111,7 +126,18 @@ try:
         key(OK)
         check("the last button opens now playing", has("open"))
         shot("4-nowplaying")
-        check("lyrics word by word", js("document.querySelectorAll('.now span').length") == 7, js("document.querySelectorAll('.now span').length"))
+        js("NM.test.audio.currentTime = 64.5")
+        time.sleep(1.2)
+        check("a held word goes letter by letter", js("document.querySelectorAll('.now .held .c').length") == 3)
+        check("the second singer on the right, voices behind below", js("!!document.querySelector('.l.now.duet .bg .w')"))
+        check("sung words are seen", js("[...document.querySelectorAll('.now .w.lit')].every(w => getComputedStyle(w).opacity === '1' && getComputedStyle(w).position === 'relative')"))
+        check("the duet line sits with the others", js("getComputedStyle(document.querySelector('.l.duet')).position") == "static")
+        page.screenshot(path=str(shots / "4b-held.png"))
+        js("NM.test.audio.currentTime = 7.6")
+        time.sleep(1.2)
+        page.screenshot(path=str(shots / "4c-sweep.png"))
+        js("NM.test.audio.currentTime = 34")
+        check("lyrics word by word", js("document.querySelectorAll('.now .w').length") == 7, js("document.querySelectorAll('.now .w').length"))
         js("NM.test.audio.currentTime = 24")
         time.sleep(1.2)
         check("dots in a break", js("!!document.querySelector('.lyrics .pause.now')"))

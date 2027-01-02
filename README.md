@@ -12,7 +12,9 @@
 ## Tính năng
 - **Giao diện ytm-rs** (chủ đề Aeri): thanh bên, thanh tìm kiếm, kệ bìa và lưới bài hát, trang album, danh sách phát, nghệ sĩ, thanh phát, ngăn hàng đợi, bảng Cài đặt, cùng kích thước, phông chữ và biểu tượng.
 - **Nền hoạt hình Kawarp** lấy từ bìa bài đang phát, màu nhấn theo bìa.
-- **Đang phát** với lời chữ lớn, sáng dần từng chữ khi nguồn có; chọn một dòng để phát từ đó; chỉnh lệch lời.
+- **Đang phát** với lời chữ lớn chạy từng chữ như ytm-rs: quét sáng, phát sáng, chữ ngân dài nổi từng ký tự, giọng bè nhỏ bên dưới, hát đôi chia hai bên, chấm chờ đoạn nhạc dạo; chọn một dòng để phát từ đó; chỉnh lệch lời.
+- **Nguồn lời**: Unison, LRCLIB (cả lời tính giờ từng chữ), lời của YouTube Music. Bài không có lời từng chữ thì chạy theo dòng. Chưa dùng được Better Lyrics vì cần khóa riêng của tác giả ytm-rs.
+- **Thao tác mượt**: cuộn trang do chip đồ họa của TV kéo, nền và hiệu ứng nhẹ hơn.
 - Trang chủ (lọc theo tâm trạng), khám phá, tìm kiếm có gợi ý, dán link YouTube, đài phát, tự phát bài tương tự.
 - Thư viện trên TV: bài đã thích, album, danh sách, nghệ sĩ đã lưu, nhật ký nghe.
 - **Đăng nhập Google** bằng điện thoại: trang chủ, thư viện, bài đã thích của bạn; thích và lưu trên TV được ghi vào tài khoản.

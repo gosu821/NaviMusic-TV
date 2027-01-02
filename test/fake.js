@@ -68,7 +68,9 @@ function lines() { // word by word for the first 60 s, a break at 20-30 s
         if (t > 18 && t < 30) continue;
         out += `<p begin="${t}.0s" end="${t + 3.6}s">` + words.slice(0, 7).map((w, i) => `<span begin="0:${('0' + (t + i * 0.5).toFixed(3)).slice(-6)}" end="0:${('0' + (t + i * 0.5 + 0.5).toFixed(3)).slice(-6)}">${w}</span>`).join(' ') + '</p>\n';
     }
-    return `<tt xmlns="http://www.w3.org/ns/ttml"><body><div>${out}</div></body></tt>`;
+    // a second singer with a long held word and voices behind
+    out += `<p begin="62s" end="70s" ttm:agent="v2"><span begin="62s" end="63s">Giữ</span> <span begin="63s" end="67s">mãi</span> <span ttm:role="x-bg"><span begin="67s" end="68s">(mãi</span> <span begin="68s" end="69s">thôi)</span></span></p>\n`;
+    return `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/></metadata></head><body><div>${out}</div></body></tt>`;
 }
 
 http.createServer((req, res) => {

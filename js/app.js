@@ -198,11 +198,11 @@ function focus(e, quiet) {
 
 // Scroll what's around `e` so it's in view: sideways in its row, up and down in its page.
 function reveal(e) {
-    if (e.parentNode === ui.lyrics) return glide(ui.lyrics, 'scrollTop', e.offsetTop + e.offsetHeight / 2 - ui.lyrics.clientHeight * 0.45, 260);
+    if (up(e, 'lyrics')) return glide(ui.lyrics, 'scrollTop', e.offsetTop + e.offsetHeight / 2 - ui.lyrics.clientHeight * 0.45, 260);
     const row = up(e, 'row');
     if (row) {
         const part = e.parentNode === row ? e : up(e, 'col') || e;
-        const now = row.going === undefined ? row.scrollLeft : row.going;
+        const now = row.scrollLeft;
         const left = part.offsetLeft - row.offsetLeft - rem(6);
         const right = part.offsetLeft - row.offsetLeft + part.offsetWidth + rem(8) - row.clientWidth;
         if (now > left) glide(row, 'scrollLeft', left, 260);
@@ -210,12 +210,12 @@ function reveal(e) {
     }
     const page = up(e, 'page') || up(e, 'mine');
     if (!page) return;
-    const at = e.getBoundingClientRect();
-    const box = page.getBoundingClientRect();
-    const top = page.scrollTop + at.top - box.top;
-    const now = page.going === undefined ? page.scrollTop : page.going;
+    const at = { height: e.offsetHeight };
+    const box = { height: page.clientHeight };
+    const top = depth(e, page);
+    const now = page.scrollTop;
     const section = up(e, 'section') || (up(e, 'row') || e).parentNode;
-    let head = section.tagName === 'SECTION' && page.contains(section) ? section.getBoundingClientRect().top - box.top + page.scrollTop : top;
+    let head = section.tagName === 'SECTION' && page.contains(section) ? depth(section, page) : top;
     if (top + at.height - head > box.height * 0.8) head = top;
     // The first things on a page bring its head back into view.
     if (top + at.height < box.height * 0.6) return glide(page, 'scrollTop', 0, 260);
@@ -223,19 +223,49 @@ function reveal(e) {
     else if (top + at.height + rem(3) > now + box.height) glide(page, 'scrollTop', Math.min(head - rem(1), top + at.height / 2 - box.height * 0.4) > now ? Math.max(top + at.height + rem(3) - box.height, Math.min(head - rem(1), top + at.height / 2 - box.height * 0.4)) : top + at.height + rem(3) - box.height, 260);
 }
 
+// Scrolling frame by frame repaints everything on screen, which a TV can't keep up with. So the
+// box jumps there at once and what's in it slides from where it was: the graphics chip's work.
+let sliding = 0; // until when something is sliding
+function settle(e) { e.style.transition = ''; e.style.transform = ''; }
+function stop(box) { // -> how far its content still is from its place, which it's then put in
+    const moved = box.moved || [];
+    const m = moved.length && /matrix\(([^)]+)\)/.exec(getComputedStyle(moved[0]).transform);
+    moved.forEach(settle);
+    box.moved = null;
+    clearTimeout(box.rest);
+    return m ? Number(m[1].split(',')[box.sideways ? 4 : 5]) : 0;
+}
 function glide(box, prop, to, ms) {
-    const from = box[prop];
-    const id = box.gliding = (box.gliding || 0) + 1;
-    const began = performance.now();
-    to = clamp(to, 0, Math.max(0, prop === 'scrollLeft' ? box.scrollWidth - box.clientWidth : box.scrollHeight - box.clientHeight));
-    box.going = to;
-    if (Math.abs(to - from) < 1) { box[prop] = to; box.going = undefined; return; }
-    requestAnimationFrame(function step(now) {
-        if (id !== box.gliding) return;
-        const p = clamp((now - began) / ms, 0, 1);
-        box[prop] = from + (to - from) * (1 - Math.pow(1 - p, 4));
-        if (p < 1) requestAnimationFrame(step); else box.going = undefined;
+    const side = prop === 'scrollLeft';
+    const off = stop(box);
+    box.sideways = side;
+    const size = side ? box.clientWidth : box.clientHeight;
+    const from = box[prop] - off; // what's seen now
+    box[prop] = clamp(to, 0, Math.max(0, (side ? box.scrollWidth : box.scrollHeight) - size));
+    let t = box[prop] - from;
+    if (Math.abs(t) < 1 || !box.firstElementChild) return;
+    t = clamp(t, -size, size);
+    // Only what is seen on the way.
+    const start = side ? box.firstElementChild.offsetLeft : box.firstElementChild.offsetTop;
+    const low = Math.min(box[prop], box[prop] - t) - size / 2;
+    const high = Math.max(box[prop], box[prop] - t) + size * 1.5;
+    const kids = Array.prototype.filter.call(box.children, function (k) {
+        const a = (side ? k.offsetLeft : k.offsetTop) - start;
+        return a < high && a + (side ? k.offsetWidth : k.offsetHeight) > low;
     });
+    const at = function (v) { return 'translate3d(' + (side ? v + 'px,0' : '0,' + v + 'px') + ',0)'; };
+    kids.forEach(function (k) { k.style.transition = 'none'; k.style.transform = at(t); });
+    box.offsetWidth; // it starts from there
+    kids.forEach(function (k) { k.style.transition = 'transform ' + ms + 'ms cubic-bezier(.25,1,.5,1)'; k.style.transform = at(0); });
+    box.moved = kids;
+    box.rest = setTimeout(function () { kids.forEach(settle); box.moved = null; }, ms + 300);
+    sliding = Math.max(sliding, performance.now() + ms);
+}
+// How far down `box`'s content `e` is, whatever is sliding.
+function depth(e, box) {
+    let y = 0;
+    while (e && e !== box) { y += e.offsetTop; e = e.offsetParent; }
+    return y;
 }
 
 function nearest(dir, zone) {
@@ -1640,6 +1670,13 @@ function parseLrc(src) {
 function parseTtml(src) {
     const doc = new DOMParser().parseFromString(src, 'text/xml');
     const out = [];
+    // The singers, numbered as ytm-rs does: v1, v2, …; anyone else is everyone (v1000).
+    const agents = {};
+    let people = 0;
+    Array.prototype.forEach.call(doc.getElementsByTagNameNS('*', 'agent'), function (a) {
+        const id = a.getAttribute('xml:id');
+        if (id) agents[id] = /^(person|character)$/.test(a.getAttribute('type')) ? 'v' + ++people : 'v1000';
+    });
     const ps = doc.getElementsByTagNameNS('*', 'p');
     for (let i = 0; i < ps.length; i++) {
         const p = ps[i];
@@ -1652,14 +1689,15 @@ function parseTtml(src) {
                     const role = k.getAttribute('ttm:role') || '';
                     if (/x-(translation|roman)/.test(role)) continue;
                     if (k.getElementsByTagNameNS('*', 'span').length) walk(k, background || role === 'x-bg');
-                    else if (k.getAttribute('begin')) words.push({ t: clock(k.getAttribute('begin')), end: clock(k.getAttribute('end')), text: k.textContent });
+                    else if (k.getAttribute('begin')) words.push({ t: clock(k.getAttribute('begin')), end: clock(k.getAttribute('end')), text: k.textContent, bg: background || role === 'x-bg' });
                 }
             }
         };
         walk(p, false);
         const text = words.length ? words.map(function (w) { return w.text; }).join('') : p.textContent.trim();
         const t = clock(p.getAttribute('begin'));
-        if (text && !isNaN(t)) out.push({ t: t, end: clock(p.getAttribute('end')) || t + 8, text: text, words: words });
+        const agent = p.getAttribute('ttm:agent');
+        if (text && !isNaN(t)) out.push({ t: t, end: clock(p.getAttribute('end')) || t + 8, text: text, words: words, agent: agents[agent] || agent });
     }
     return out.sort(function (a, b) { return a.t - b.t; });
 }
@@ -1671,6 +1709,7 @@ function findLyrics(s) {
     song.active = -2;
     song.synced = false;
     if (zoneOf(focused) === ui.lyrics) focus(ui.controls.play);
+    stop(ui.lyrics);
     clear(ui.lyrics);
     ui.lyrics.scrollTop = 0;
     ui.quiet.textContent = '';
@@ -1694,16 +1733,16 @@ function findLyrics(s) {
     }).then(function (l) {
         if (song.id !== s.id) return;
         if (!l.text) { ui.quiet.textContent = 'Không có lời cho bài hát này'; return; }
-        const lines = l.format === 'ttml' ? parseTtml(l.text) : l.format === 'lrc' ? parseLrc(l.text) : [];
+        const lines = l.format === 'ttml' ? parseTtml(l.text) : l.format === 'lrc' ? parseLrc(l.text) : l.format === 'json' ? JSON.parse(l.text) : [];
         song.synced = lines.length > 0;
         song.worded = lines.some(function (o) { return o.words.length; });
         song.lines = song.synced ? withBreaks(lines) : l.text.split('\n').map(function (t) { return { text: t, words: [] }; });
-        const box = document.createDocumentFragment();
+        const box = el('div');
         if (!song.synced) box.appendChild(el('div', 'note', 'Những lời bài hát này chưa được đồng bộ hóa'));
         song.nodes = song.lines.map(function (line) {
             const p = button('l' + (line.pause ? ' pause' : ''), [], function () { if (song.synced) { seek(line.t); focus(ui.controls.play, true); song.active = -2; } });
             if (line.pause) [0, 1, 2].forEach(function () { p.appendChild(el('u')); });
-            else if (line.words.length) line.words.forEach(function (w) { p.appendChild(w.node = el('span', '', w.text)); });
+            else if (song.synced) buildLine(p, line);
             else p.textContent = line.text || ' ';
             box.appendChild(p);
             return p;
@@ -1722,11 +1761,114 @@ function withBreaks(lines) { // three dots for long stretches without singing
     let at = 0;
     lines.forEach(function (l) {
         if (!l.text) return;
-        if (l.t - at > 6) out.push({ t: at, end: l.t, pause: true, words: [], text: '' });
+        if (l.t - at > 5) out.push({ t: at, end: l.t, pause: true, words: [], text: '' });
         out.push(l);
         at = Math.max(at, l.end);
     });
     return out;
+}
+
+// ---------------------------------------------------------------- word by word (src/ui/karaoke.rs)
+//
+// A line is words; a word without a space before the next stays with it (.g). Each lit piece
+// (a word, or a letter of a long held one) is swept by its own gradient.
+
+// A timed part with spaces in it: its words share its time by their letters.
+function pieces(w) {
+    const chunks = w.text.match(/\s+|\S+/g) || [];
+    const total = chunks.reduce(function (n, c) { return n + (/\s/.test(c) ? 0 : c.length); }, 0);
+    let before = 0;
+    return chunks.map(function (c) {
+        if (/\s/.test(c)) return { space: true, bg: w.bg };
+        const d = w.end - w.t;
+        const piece = { text: c, t: w.t + d * before / total, end: w.t + d * (before + c.length) / total, bg: w.bg };
+        before += c.length;
+        return piece;
+    });
+}
+// planLetterWave: when each letter of a held word starts to rise, and for how long.
+function wave(i, n, d) {
+    const sweep = d * 1.6;
+    const begin = clamp(sweep * (i / n + 0.1) / 1.6, 0, sweep);
+    const finish = clamp(sweep * ((i + 1) / n + 0.2) / 1.6, 0, sweep);
+    const span = Math.max(0.001, finish - begin);
+    const touched = begin - d * 0.1;
+    return touched + span - 0.36 > touched ? [touched, span / 0.4] : [touched + span - 0.36, 0.9];
+}
+function buildLine(p, line) {
+    line.units = [];
+    if (line.agent === 'v2' || line.agent === 'v3') p.classList.add('duet');
+    if (line.agent === 'v1000') p.classList.add('choir');
+    const timed = line.words.length > 0;
+    // Timed by the line only: its words light one after another, 50 ms apart.
+    const words = timed ? line.words : (line.text.match(/\s+|\S+/g) || [' ']).map(function (text) { return { text: text }; });
+    let order = 0;
+    let bg = null;
+    let group = null;
+    words.forEach(function (w) {
+        const list = timed ? pieces(w) : /^\s+$/.test(w.text) ? [{ space: true }] : [{ text: w.text, t: line.t + order++ * 0.05, end: 0 }];
+        list.forEach(function (piece) {
+            const box = piece.bg ? bg || (bg = el('div', 'bg')) : p;
+            if (piece.space) { group = null; box.appendChild(document.createTextNode(' ')); return; }
+            if (!group || group.parentNode !== box || group.textContent.length + piece.text.length > 20) box.appendChild(group = el('span', 'g'));
+            const first = !group.firstChild;
+            const d = timed ? Math.max(0, piece.end - piece.t) : 0;
+            // Letters apart break scripts that join or stack them: those stay whole.
+            const held = d > 1.5 && piece.text.length <= 14 && !/[\u0600-\u08ff\u0900-\u0dff\u0e00-\u0eff\ud800-\udfff]/.test(piece.text);
+            // The sweep is painted on an inner span (.ink): what moves or glows around it would
+            // otherwise break its clip to the letters.
+            const word = el('span', 'w' + (timed ? '' : ' ls') + (first ? ' first' : '') + (held ? ' held' : ''));
+            group.appendChild(word);
+            if (!held) {
+                const ink = el('span', 'ink', piece.text);
+                word.appendChild(ink);
+                if (timed) word.setAttribute('data-t', piece.text);
+                line.units.push({ node: word, ink: ink, t: piece.t, d: d, i: 0, n: 1 });
+                return;
+            }
+            const letters = piece.text.normalize('NFC').split('');
+            letters.forEach(function (c, i) {
+                const ink = el('span', 'ink', c);
+                const node = el('span', 'c', [ink]);
+                node.setAttribute('data-t', c);
+                const rise = wave(i, letters.length, d);
+                node.style.animationDelay = rise[0].toFixed(2) + 's';
+                node.style.animationDuration = rise[1].toFixed(2) + 's';
+                word.appendChild(node);
+                line.units.push({ node: node, ink: ink, word: word, t: piece.t, d: d, i: i, n: letters.length });
+            });
+        });
+    });
+    if (bg) p.appendChild(bg);
+}
+const DIM = 'rgba(255,255,255,.3)';
+function lightLine(l, t) {
+    (l.units || []).forEach(function (u) {
+        const e = t - u.t;
+        const p = e < 0 ? 0 : u.d <= 0 ? 1 : clamp((e + u.d * 0.1) / (u.d * 1.6), 0, 1);
+        const step = e < 0 ? -1 : Math.round(p * 80);
+        if (u.step === step) return;
+        u.step = step;
+        u.node.classList.toggle('lit', step >= 0);
+        const whole = u.word || u.node;
+        if (whole.classList.contains('first') && !u.i) whole.parentNode.classList.toggle('pop', step >= 0);
+        if (u.word) u.word.classList.toggle('lit', step >= 0);
+        if (u.node.classList.contains('ls')) return;
+        const q = step < 0 ? 0 : step / 80;
+        const from = ((-0.2 + 1.6 * q) * u.n - u.i) * 100;
+        const to = ((-0.1 + 1.6 * q) * u.n - u.i) * 100;
+        u.ink.style.backgroundImage = step < 0 ? '' : 'linear-gradient(90deg, #fff ' + from.toFixed(1) + '%, ' + DIM + ' ' + to.toFixed(1) + '%)';
+    });
+}
+function leaveLine(l) { // what was sung fades, the rest was never lit
+    (l.units || []).forEach(function (u) {
+        u.node.classList.toggle('was', u.step >= 0);
+        u.node.classList.remove('lit');
+        (u.word || u.node).parentNode.classList.remove('pop');
+        if (u.word) u.word.classList.remove('lit');
+        u.ink.style.backgroundImage = '';
+        u.step = undefined;
+    });
 }
 
 // ---------------------------------------------------------------- the moving background
@@ -1954,6 +2096,7 @@ const backdrop = {
         const moving = player.want && !player.loading && kept.moving;
         const to = ui.app.classList.contains('open') ? 1 : 0;
         if (!this.dirty && !moving && this.blend >= 1 && this.sheet === to) { this.last = now; return; }
+        if (now < sliding && !this.fresh) return;
         // Slow by nature: 24 a second is plenty, and a TV has other things to draw.
         if (now - this.last < 41) return;
         const dt = Math.min(0.1, (now - this.last) / 1000);
@@ -2017,7 +2160,7 @@ function drawLyrics() {
     if (i !== song.active) {
         if (song.nodes[song.active]) {
             song.nodes[song.active].classList.remove('now');
-            song.lines[song.active].words.forEach(function (w) { w.node.style.backgroundPosition = ''; w.node.className = ''; w.step = -1; });
+            leaveLine(song.lines[song.active]);
         }
         const jump = song.active === -2;
         song.active = i;
@@ -2025,19 +2168,12 @@ function drawLyrics() {
         if (i >= 0) n.classList.add('now');
         if (zoneOf(focused) !== ui.lyrics) {
             const to = n.offsetTop + n.offsetHeight / 2 - ui.lyrics.clientHeight * 0.4;
-            if (jump) { ui.lyrics.gliding = (ui.lyrics.gliding || 0) + 1; ui.lyrics.scrollTop = to; } else glide(ui.lyrics, 'scrollTop', to, 750);
+            if (jump) { stop(ui.lyrics); ui.lyrics.scrollTop = to; } else glide(ui.lyrics, 'scrollTop', to, 750);
         }
     }
     const l = song.lines[i];
     if (!l) return;
-    l.words.forEach(function (w) {
-        const p = clamp((t - w.t) / Math.max(0.08, w.end - w.t), 0, 1);
-        const step = Math.round(p * 60);
-        if (w.step === step) return;
-        w.step = step;
-        w.node.style.backgroundPosition = (100 - step / 0.6) + '% 0';
-        w.node.className = p > 0 && t < w.end + 0.25 ? 'sung' : '';
-    });
+    lightLine(l, t);
     if (l.pause) {
         const k = song.nodes[i].children;
         for (let n = 0; n < 3; n++) k[n].style.opacity = 0.25 + 0.75 * clamp((t - l.t) / (l.end - l.t) * 3 - n, 0, 1);
@@ -2119,8 +2255,8 @@ function build() {
     const nav = function (ic, label, key, act) { const b = button('nav', [icon(ic), label], act); b.key = key; return b; };
     const canvas = el('canvas');
     canvas.id = 'bg';
-    canvas.width = 960;
-    canvas.height = 540;
+    canvas.width = 480;
+    canvas.height = 270;
     if (kept('narrow', false)) app.classList.add('narrow');
 
     const logo = el('img');

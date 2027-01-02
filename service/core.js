@@ -895,25 +895,112 @@ function query(o) {
 // Title without "(feat. …)", "(Official Video)" and the like, for LRCLIB's search.
 function bare(title) { return title.replace(/\s*[(\[][^)\]]*(feat|ft\.|official|video|audio|lyric|mv|remaster|live)[^)\]]*[)\]]/gi, '').replace(/\s+(feat\.|ft\.).*$/i, '').trim() || title; }
 
-// {format: ttml|lrc|plain, text, source}: Unison (often word by word), then LRCLIB.
+// LRCLIB's word-timed "Lyricsfile" (a small, fixed shape of YAML) to timed lines, in seconds.
+function scalar(v) {
+    v = v.trim();
+    if (v[0] === "'") return v.slice(1, v.lastIndexOf("'")).replace(/''/g, "'");
+    if (v[0] === '"') { try { return JSON.parse(v); } catch (e) { return v.slice(1, -1); } }
+    return v;
+}
+function lyricsfile(text) {
+    var lines = [];
+    var line = null;
+    var word = null;
+    var inside = false;
+    var edge = 0; // the indent of a line's dash; a word's is deeper
+    String(text || '').split('\n').some(function (raw) {
+        if (/^lines:/.test(raw)) { inside = true; return false; }
+        if (!inside) return false;
+        if (/^[a-z_]+:/.test(raw)) return true; // the next top-level part ("plain:")
+        var m = /^( *)(- )?([a-z_]+):(.*)$/.exec(raw);
+        if (!m) return false;
+        if (m[2]) {
+            if (!line) edge = m[1].length;
+            if (m[1].length <= edge) { lines.push(line = { words: [] }); word = null; }
+            else if (line) line.words.push(word = {});
+        }
+        if (!line || m[3] === 'words') return false;
+        var at = word && m[1].length > edge + 2 - (m[2] ? 2 : 0) ? word : line;
+        at[m[3]] = m[3] === 'text' ? scalar(m[4]) : Number(m[4]) / 1000;
+        return false;
+    });
+    lines = lines.filter(function (l) { return l.start_ms >= 0 && String(l.text || '').trim(); });
+    lines.sort(function (a, b) { return a.start_ms - b.start_ms; });
+    var out = lines.map(function (l, i) {
+        var end = l.end_ms !== undefined ? l.end_ms : lines[i + 1] ? lines[i + 1].start_ms : l.start_ms + 8;
+        return {
+            t: l.start_ms, end: end, text: l.text.trim(),
+            words: l.words.filter(function (w) { return w.start_ms >= 0 && w.text; }).map(function (w, j, all) {
+                return { t: w.start_ms, end: w.end_ms !== undefined ? w.end_ms : all[j + 1] ? all[j + 1].start_ms : end, text: w.text };
+            })
+        };
+    });
+    return out.some(function (l) { return l.words.length; }) ? out : null;
+}
+
+// YouTube Music's own Lyrics tab: timed lines from the mobile app's answer, else the text.
+var MOBILE = '9.50.51'; // src/innertube.rs, timed_lyrics
+function youtubeLyrics(id, done) {
+    var nothing = { synced: null, plain: '' };
+    if (!id) return done(nothing);
+    call('next', { videoId: id }, function (err, watch) {
+        var tabs = arr(dig(watch, 'contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs'));
+        var tab = some(tabs, function (t) {
+            var b = dig(t, 'tabRenderer.endpoint.browseEndpoint.browseId');
+            return b && b.indexOf('MPLY') === 0 ? b : null;
+        });
+        if (!tab) return done(nothing);
+        getJson({
+            url: hosts.music + '/youtubei/v1/browse?prettyPrint=false', timeout: 8000,
+            headers: { 'User-Agent': 'com.google.android.apps.youtube.music/' + MOBILE + ' (Linux; U; Android 14) gzip', 'X-YouTube-Client-Name': '21', 'X-YouTube-Client-Version': MOBILE },
+            body: { context: { client: { clientName: 'ANDROID_MUSIC', clientVersion: MOBILE, hl: 'en', gl: 'US' } }, browseId: tab }
+        }, function (err, v) {
+            var timed = arr(dig(v, 'contents.elementRenderer.newElement.type.componentType.model.timedLyricsModel.lyricsData.timedLyricsData')).map(function (l) {
+                var r = l.cueRange || {};
+                return { t: Number(r.startTimeMilliseconds) / 1000, end: Number(r.endTimeMilliseconds) / 1000, text: String(l.lyricLine || '').trim(), words: [] };
+            }).filter(function (l) { return l.text && l.text !== '♪' && l.t >= 0; });
+            if (timed.length) return done({ synced: timed, plain: '' });
+            call('browse', { browseId: tab }, function (err, page) {
+                var text = arr(dig(page, 'contents.sectionListRenderer.contents')).map(function (x) {
+                    return arr(dig(x, 'musicDescriptionShelfRenderer.description.runs')).map(function (r) { return r.text || ''; }).join('');
+                }).join('');
+                done({ synced: null, plain: text });
+            });
+        });
+    });
+}
+
+// A title as LRCLIB's hits are compared: its letters and digits only.
+function plainName(t) { return bare(String(t || '')).toLowerCase().replace(/[\s!-\/:-@\[-`{-~’“”]+/g, ''); }
+
+// {format: ttml|lrc|json|plain, text, source}, in ytm-rs's order: timed word by word (Unison,
+// LRCLIB), then line by line (Unison, LRCLIB, YouTube Music), then the bare text.
 function lyrics(q, done) {
     var dur = Math.round(Number(q.dur) || 0);
     var ask = hosts.unison + '/lyrics?' + query({ v: q.id, song: q.title, artist: q.artist, duration: dur, album: q.album });
     getJson({ url: ask, headers: { 'User-Agent': ABOUT }, timeout: 8000 }, function (err, v) {
         var d = v && v.data;
         var by = dig(d, 'submitter.displayName');
-        var word = d && d.lyrics ? { format: d.format, text: d.lyrics, source: 'Unison' + (by ? ' (' + by + ')' : '') } : null;
-        if (word && word.format !== 'plain') return done(null, word);
+        var unison = d && d.lyrics ? { format: d.format, text: d.lyrics, source: 'Unison' + (by ? ' (' + by + ')' : '') } : null;
+        var timed = unison && unison.format !== 'plain' ? unison : null;
+        if (timed && (d.syncType === 'richsync' || /<span[^>]*\sbegin=|<\d+:\d+/.test(timed.text))) return done(null, timed);
         var artist = String(q.artist || '').split(',')[0].trim();
         getJson({ url: hosts.lrclib + '/api/search?' + query({ track_name: bare(q.title || ''), artist_name: artist }), headers: { 'User-Agent': ABOUT }, timeout: 8000 }, function (err2, hits) {
-            hits = arr(hits).filter(function (h) { return !dur || Math.abs(h.duration - dur) <= 3; });
+            hits = arr(hits).filter(function (h) { return !h.instrumental && (!dur || Math.abs(h.duration - dur) <= 3); });
             hits.sort(function (a, b) { return (b.syncedLyrics ? 1 : 0) - (a.syncedLyrics ? 1 : 0) || Math.abs(a.duration - dur) - Math.abs(b.duration - dur); });
+            var words = some(hits, function (h) { return h.hasWordSync && plainName(h.trackName) === plainName(q.title) ? lyricsfile(h.lyricsfile) : null; });
+            if (words) return done(null, { format: 'json', text: JSON.stringify(words), source: 'LRCLIB' });
+            if (timed) return done(null, timed);
             var h = hits[0];
             if (h && h.syncedLyrics) return done(null, { format: 'lrc', text: h.syncedLyrics, source: 'LRCLIB' });
-            if (word) return done(null, word);
-            if (h && h.plainLyrics) return done(null, { format: 'plain', text: h.plainLyrics, source: 'LRCLIB' });
-            // Neither service answered: the app may ask LRCLIB itself.
-            done(null, { format: '', text: '', source: '', unreached: !!(err2 && !err2.status) });
+            youtubeLyrics(q.id, function (yt) {
+                if (yt.synced) return done(null, { format: 'json', text: JSON.stringify(yt.synced), source: 'YouTube Music' });
+                if (unison) return done(null, unison);
+                if (h && h.plainLyrics) return done(null, { format: 'plain', text: h.plainLyrics, source: 'LRCLIB' });
+                if (yt.plain) return done(null, { format: 'plain', text: yt.plain, source: 'YouTube Music' });
+                // Neither service answered: the app may ask LRCLIB itself.
+                done(null, { format: '', text: '', source: '', unreached: !!(err2 && !err2.status) });
+            });
         });
     });
 }
