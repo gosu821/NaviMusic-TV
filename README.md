@@ -59,7 +59,7 @@ Vào Cài đặt > Giới thiệu, chụp phần **Chẩn đoán**. TV chạy ch
 
 ## Bản mới nhất
 <!-- CHANGELOG:START -->
-- **v1.1.2** (2027-01-02): đăng nhập Google được cả khi TV không đọc nổi trang YouTube (Parse Error)
+- **v1.2.0** (2027-01-02): lời chạy từng chữ như ytm-rs, thêm nguồn lời, thao tác mượt hơn
 <!-- CHANGELOG:END -->
 
 ## Cho người sửa code
