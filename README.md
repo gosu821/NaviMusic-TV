@@ -57,7 +57,7 @@ Vào Cài đặt > Giới thiệu, chụp phần **Chẩn đoán**. TV chạy ch
 
 ## Bản mới nhất
 <!-- CHANGELOG:START -->
-- **v1.1.1** (2026-12-26): mất mạng thì chờ và phát tiếp, lời luôn chạy theo bài, xóa hàng đợi vẫn có bài tiếp
+- **v1.1.2** (2027-01-02): đăng nhập Google được cả khi TV không đọc nổi trang YouTube (Parse Error)
 <!-- CHANGELOG:END -->
 
 ## Cho người sửa code
